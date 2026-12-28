@@ -113,6 +113,9 @@
       min-height: 0;
 
       .providerContent {
+        // el-scrollbar 的滚动条悬浮在内容右侧，预留空间避免遮挡输入框与说明文字。
+        padding-right: 16px;
+
         .providerHeader {
           display: flex;
           flex-wrap: wrap;

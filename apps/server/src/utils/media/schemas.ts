@@ -10,7 +10,8 @@ const videoReference = z.strictObject({ path: relativePath, mimeType: z.string()
 const audioReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+$/i) });
 export const imageRatioSchema = z.string().regex(aspectRatioPattern);
 const sharedFields = {
-  providerId: z.string().regex(/^[a-z][a-zA-Z0-9]{0,95}$/),
+  // 与自定义供应商 ID 规则保持一致：允许字母数字开头，以及点、下划线和短横线。
+  providerId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/),
   modelId: z.string().trim().min(1).max(256),
   prompt: z.string().trim().min(1).max(100000),
   other: z.record(z.string(), z.json()).optional(),

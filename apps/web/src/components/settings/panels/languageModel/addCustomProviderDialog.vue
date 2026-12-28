@@ -97,6 +97,7 @@
               <el-text tag="strong">模型列表</el-text>
               <el-button :icon="IconDownload" :loading="fetching" @click="fetchModels()">获取模型列表</el-button>
             </div>
+            <el-text class="modelHint" type="info" size="small">支持文本、图片、视频、音频模型；从接口获取列表时请选择要添加的类型，媒体模型添加后可在模型行中编辑类型与能力。</el-text>
             <div class="modelList">
               <div v-for="item in models" :key="item.key" class="modelItem">
                 <div class="modelRow">
@@ -111,13 +112,6 @@
                       aria-label="展开模型设置"
                       @click="expandedModels.has(item.key) ? expandedModels.delete(item.key) : expandedModels.add(item.key)" />
                     <el-button
-                      v-if="form.protocol !== 'cli'"
-                      text
-                      :icon="IconPencil"
-                      aria-label="编辑模型类型与能力"
-                      title="编辑模型类型与能力"
-                      @click="editModelCapabilities(item)" />
-                    <el-button
                       text
                       type="danger"
                       :icon="IconTrash"
@@ -125,9 +119,10 @@
                       @click="models = models.filter((model) => model.key !== item.key)" />
                   </div>
                 </div>
-                <div v-if="isMediaModel(item)" class="mediaModelMeta">
-                  <el-tag size="small" type="info" effect="plain">{{ mediaTypeLabel(item) }}</el-tag>
-                  <el-text type="info" size="small">{{ mediaSummary(item) }}</el-text>
+                <div class="modelMeta">
+                  <el-tag size="small" type="info" effect="plain">{{ modelTypeLabel(item) }}</el-tag>
+                  <el-text v-if="isMediaModel(item)" type="info" size="small">{{ mediaSummary(item) }}</el-text>
+                  <el-button v-if="form.protocol !== 'cli'" text size="small" :icon="IconPencil" @click="editModelCapabilities(item)">编辑类型与能力</el-button>
                 </div>
                 <div v-if="isTextModel(item) && expandedModels.has(item.key)" class="modelSettings">
                   <div class="formGrid tokenSettings">
@@ -207,6 +202,13 @@
     </template>
   </el-dialog>
   <el-dialog v-model="resultsVisible" title="选择要添加的模型" width="min(680px, 92vw)" alignCenter appendToBody destroyOnClose>
+    <div class="resultTypeRow">
+      <el-text tag="label">添加为</el-text>
+      <el-select v-model="fetchedModelType" :disabled="form.protocol === 'cli'" aria-label="要添加的模型类型" placeholder="请选择模型类型">
+        <el-option v-for="option in modelTypeOptions" :key="option.value" :label="option.label" :value="option.value" />
+      </el-select>
+      <el-text v-if="fetchedModelType" type="info" size="small">{{ selectedTypeHint }}</el-text>
+    </div>
     <el-input v-model="modelSearch" clearable :prefixIcon="IconSearch" placeholder="搜索模型 ID 或显示名称" aria-label="搜索模型" />
     <div class="modelResults">
       <el-auto-resizer>
@@ -226,7 +228,7 @@
     <el-text type="info">{{ filteredModels.length }} 个结果，已勾选 {{ selectedIds.size }} 个</el-text>
     <template #footer>
       <el-button @click="resultsVisible = false">取消</el-button>
-      <el-button type="primary" :disabled="!selectedIds.size" @click="addSelectedModels">添加勾选的模型（{{ selectedIds.size }}）</el-button>
+      <el-button type="primary" :disabled="!selectedIds.size || !fetchedModelType" @click="addSelectedModels">添加勾选的模型（{{ selectedIds.size }}）</el-button>
     </template>
   </el-dialog>
   <component :is="mediaModelEditor" v-model="mediaEditorVisible" :model="editingMediaModel" :models="mediaEditorModels" @confirmed="confirmMediaModel" />
@@ -276,8 +278,22 @@ const mediaEditorModels = computed(() => models.value as unknown as MediaProvide
 const fetchedModels = shallowRef<CustomProviderModel[]>([]);
 const selectedIds = ref(new Set<string>());
 const modelSearch = ref("");
+const fetchedModelType = ref<CustomProviderModel["type"] | "">("text");
 const saving = ref(false);
 const thinkingLevelLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
+const modelTypeOptions = [
+  { value: "text", label: "文本模型" },
+  { value: "image", label: "图片模型" },
+  { value: "video", label: "视频模型" },
+  { value: "audio", label: "音频模型" },
+] as const;
+const selectedTypeHint = computed(() => {
+  if (fetchedModelType.value === "text") return "用于对话、Agent 与文本生成";
+  if (fetchedModelType.value === "image") return "用于图片节点；添加后可编辑生成模式、尺寸与比例";
+  if (fetchedModelType.value === "video") return "用于视频节点；添加后可编辑模式、时长、分辨率与比例";
+  if (fetchedModelType.value === "audio") return "用于音频节点；添加后可编辑音色";
+  return "";
+});
 const protocols = ["openai-completions", "openai-responses", "anthropic-messages", "cli"];
 const providerPresets = [
   { label: "OpenAI 官方", apiUrl: "https://api.openai.com/v1" },
@@ -322,6 +338,7 @@ const rules: FormRules = {
   id: [
     { required: true, message: "请输入 Provider ID", trigger: "blur" },
     { pattern: /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/, message: "仅支持字母、数字、点、下划线和短横线", trigger: "blur" },
+    { max: 96, message: "Provider ID 不能超过 96 个字符", trigger: "blur" },
   ],
   label: [{ required: true, whitespace: true, message: "请输入显示名称", trigger: "blur" }],
   apiUrl: [
@@ -394,6 +411,8 @@ function resetForm() {
   fetchedModels.value = [];
   selectedIds.value = new Set();
   modelSearch.value = "";
+  // 不预设类型，获取模型列表后由用户明确选择要添加为文本还是图片/视频/音频。
+  fetchedModelType.value = "";
   formError.value = "";
 }
 
@@ -421,7 +440,7 @@ function isMediaModel(model: CustomProviderModel) {
   return model.type === "image" || model.type === "video" || model.type === "audio";
 }
 
-function mediaTypeLabel(model: CustomProviderModel) {
+function modelTypeLabel(model: CustomProviderModel) {
   if (model.type === "image") return "图片";
   if (model.type === "video") return "视频";
   if (model.type === "audio") return "音频";
@@ -479,6 +498,7 @@ async function fetchModels() {
     fetchedModels.value = data.data;
     selectedIds.value = new Set();
     modelSearch.value = "";
+    if (cli) fetchedModelType.value = "text";
     resultsVisible.value = true;
   } catch (error) {
     if (!controller.signal.aborted) {
@@ -497,14 +517,30 @@ async function fetchModels() {
 }
 
 function addSelectedModels() {
+  const type = form.protocol === "cli" ? "text" : fetchedModelType.value;
+  if (!type) return;
   const added = new Set(addedIds.value);
   for (const item of fetchedModels.value) {
     if (selectedIds.value.has(item.id) && !added.has(item.id)) {
-      models.value.push({ ...item, type: item.type ?? "text", key: crypto.randomUUID() });
+      const model: CustomProviderModel & { key: string } = { ...item, type, key: crypto.randomUUID() };
+      applyDefaultCapabilities(model);
+      models.value.push(model);
       added.add(item.id);
     }
   }
   resultsVisible.value = false;
+}
+
+function applyDefaultCapabilities(model: CustomProviderModel) {
+  if (model.type === "image") {
+    if (!model.mode?.length) model.mode = ["text"];
+    if (!model.imageRatios?.length) model.imageRatios = ["1:1", "16:9", "9:16"];
+  }
+  if (model.type === "video") {
+    if (!model.mode?.length) model.mode = ["text"];
+    if (!model.durationResolutionMap?.length) model.durationResolutionMap = [{ duration: [4], resolution: ["720p"], ratio: ["16:9"] }];
+  }
+  if (model.type === "audio" && !model.voices?.length) model.voices = [{ title: "alloy", voice: "alloy" }];
 }
 
 function addManualModel() {
@@ -532,8 +568,7 @@ function confirmMediaModel(model: MediaProviderModel) {
   const next = { ...model, type: model.type ?? "text", key } as CustomProviderModel & { key: string };
   if (index >= 0) models.value.splice(index, 1, next);
   else {
-    if (next.type === "image" && !next.imageRatios?.length) next.imageRatios = ["1:1", "16:9", "9:16"];
-    if (next.type === "audio" && !next.voices?.length) next.voices = [{ title: "alloy", voice: "alloy" }];
+    applyDefaultCapabilities(next);
     models.value.push(next);
   }
   mediaEditorVisible.value = false;
@@ -730,6 +765,12 @@ async function addProvider() {
     margin: 8px 0 16px;
   }
 
+  .modelHint {
+    display: block;
+    margin: -8px 0 12px;
+    line-height: 1.6;
+  }
+
   .cliHint {
     margin: -8px 0 12px;
   }
@@ -756,12 +797,20 @@ async function addProvider() {
         }
       }
 
-      .mediaModelMeta {
+      .modelMeta {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 4px 8px;
         margin-top: 6px;
+
+        .el-button {
+          height: auto;
+          min-height: 24px;
+          margin: 0;
+          padding: 0 2px;
+          font-size: 12px;
+        }
       }
 
       .modelSettings {
@@ -870,5 +919,16 @@ async function addProvider() {
 .modelResults {
   height: min(420px, 55dvh);
   margin: 12px 0;
+}
+.resultTypeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+
+  .el-select {
+    width: 140px;
+  }
 }
 </style>
