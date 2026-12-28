@@ -59,7 +59,7 @@
               <el-form-item v-if="form.protocol !== 'cli'" label="API 地址" prop="apiUrl" required class="apiUrlField">
                 <el-input v-model="form.apiUrl" dir="ltr" placeholder="https://api.example.com/v1（中转站填其 OpenAI 兼容基础地址）" />
                 <div class="apiPresets" aria-label="常用 API 地址预设">
-                  <el-button v-for="preset in providerPresets" :key="preset.label" size="small" round @click="form.apiUrl = preset.apiUrl">{{ preset.label }}</el-button>
+                  <el-button v-for="preset in providerPresets" :key="preset.label" size="small" @click="form.apiUrl = preset.apiUrl">{{ preset.label }}</el-button>
                 </div>
                 <el-text class="localHint" type="info" size="small">本地服务地址通常以 /v1 结尾。在平板上使用电脑的 Ollama / LM Studio / vLLM 时，请把 127.0.0.1 换成电脑的局域网 IP（例如 http://192.168.1.10:11434/v1）。</el-text>
               </el-form-item>
