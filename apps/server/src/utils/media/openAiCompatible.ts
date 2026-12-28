@@ -262,6 +262,167 @@ async function generateImage(context: OpenAiContext, provider: ConfiguredMediaPr
   return assets;
 }
 
+function audioOutputUrls(raw: Record<string, unknown>, payload: Record<string, unknown>) {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const add = (value: unknown, depth = 0) => {
+    if (depth > 4 || value == null) return;
+    if (typeof value === "string") {
+      const url = value.trim();
+      if (/^(https?:\/\/|\/)/i.test(url) && !seen.has(url)) {
+        seen.add(url);
+        urls.push(url);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) add(item, depth + 1);
+      return;
+    }
+    if (typeof value !== "object") return;
+    const item = value as Record<string, unknown>;
+    for (const key of ["url", "audio_url", "output_url", "download_url", "result_url"]) add(item[key], depth + 1);
+    for (const key of ["clips", "audios", "results", "items"]) add(item[key], depth + 1);
+  };
+  for (const source of [payload, raw]) {
+    for (const key of ["audio_urls", "output_urls", "urls", "clips", "audios", "outputs", "results", "items"]) add(source[key]);
+    for (const key of ["url", "audio_url", "output_url", "download_url", "result_url"]) add(source[key]);
+    add(source.data);
+  }
+  return urls;
+}
+
+async function downloadRelayAudio(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, urls: string[]): Promise<MediaAsset[]> {
+  if (!urls.length) throw new Error("音频接口未返回可下载的音频地址");
+  const assets: MediaAsset[] = [];
+  for (const url of urls) {
+    let target: URL;
+    try { target = new URL(url, `${base}/`); }
+    catch { throw new Error("音频接口返回了无效的地址"); }
+    if (!["http:", "https:"].includes(target.protocol)) throw new Error("音频接口返回了无效的地址");
+    const response = await context.tool.fetch(target.href, {
+      headers: target.origin === new URL(base).origin ? buildHeaders(provider) : undefined,
+    });
+    if (!response.ok) throw await responseError(response);
+    const length = Number(response.headers.get("content-length"));
+    if (Number.isFinite(length) && length > 100 * 1024 * 1024) throw new Error("生成音频不能超过 100 MB");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.byteLength) throw new Error("音频接口返回了空文件");
+    if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成音频不能超过 100 MB");
+    const extension = /\.([a-z0-9]+)$/i.exec(target.pathname)?.[1];
+    const type = response.headers.get("content-type")?.split(";")[0].trim();
+    assets.push({ type: "binary", data: bytes, mediaType: "audio", mimeType: audioMime(extension, type ?? null) });
+  }
+  return assets;
+}
+
+async function uploadRelayReference(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, input: MediaInput, fallback: string) {
+  if (input.type === "url") return input.url;
+  const form = new FormData();
+  form.append("file", await mediaBlob(input, context.tool.fetch), referenceName(input, fallback));
+  const response = await context.tool.fetch(`${base}/uploads`, { method: "POST", headers: buildHeaders(provider), body: form });
+  if (!response.ok) throw await responseError(response);
+  const url = textField(unwrap(await response.json()), ["url", "file_url"]);
+  if (!url) throw new Error("中转素材上传接口未返回文件地址");
+  return url;
+}
+
+async function relayAudioBody(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, request: AudioRequest) {
+  const input = (request.text ?? request.prompt ?? "").trim();
+  const other = record(request.other);
+  const modelName = request.model.toLowerCase();
+  const mode = textField(other, ["audio_mode", "mode"]).toLowerCase();
+  const voiceClone = mode === "indextts" || /(^|[^a-z])(index-?tts|voice-?clone)(?=$|[^a-z])/.test(modelName);
+  const audios: string[] = [];
+  for (const [index, item] of (request.audios ?? []).entries()) {
+    audios.push(await uploadRelayReference(context, provider, base, item, `reference-audio-${index + 1}`));
+  }
+  const images: string[] = [];
+  if (!voiceClone) {
+    for (const [index, item] of (request.images ?? []).entries()) {
+      images.push(await uploadRelayReference(context, provider, base, item, `reference-image-${index + 1}`));
+    }
+  }
+  if (voiceClone) {
+    const reference = audios[0]
+      || textField(other, ["reference_audio"])
+      || (typeof request.voice === "string" && /^https?:\/\//i.test(request.voice) ? request.voice : "");
+    if (!reference) throw new Error("该中转的音频模型需要参考音频（音色参考）才能生成，请在音频节点接入参考音频后重试");
+    const body: Record<string, unknown> = { model: request.model, text: input, reference_audio: reference };
+    const emotionAudio = textField(other, ["emotion_audio"]);
+    if (emotionAudio) body.emotion_audio = emotionAudio;
+    return body;
+  }
+  const body: Record<string, unknown> = { model: request.model, prompt: input };
+  for (const key of ["mode", "duration", "make_instrumental", "mv"]) {
+    if (other[key] !== undefined) body[key] = other[key];
+  }
+  if (audios.length) body.audios = audios;
+  if (images.length) body.images = images;
+  return body;
+}
+
+async function waitForRelayAudio(context: OpenAiContext, provider: ConfiguredMediaProvider, jobId: string): Promise<MediaAsset[]> {
+  const base = baseUrl(provider);
+  let completedPolls = 0;
+  for (;;) {
+    context.signal?.throwIfAborted();
+    const response = await context.tool.fetch(`${base}/audios/${encodeURIComponent(jobId)}`, { headers: buildHeaders(provider) });
+    if (!response.ok) throw await responseError(response);
+    const raw = await readJson(response);
+    const payload = unwrap(raw);
+    const status = textField(payload, ["status", "state"]).toLowerCase();
+    if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+      const detail = errorDetail(payload);
+      throw new Error(`音频生成失败${detail ? `：${detail}` : ""}`);
+    }
+    const urls = audioOutputUrls(raw, payload);
+    const completed = ["completed", "complete", "succeeded", "success", "done"].includes(status);
+    if (urls.length && (completed || !status) && payload.download_ready !== false) return downloadRelayAudio(context, provider, base, urls);
+    if (completed) {
+      if (++completedPolls > 10) throw new Error("音频任务已完成，但接口未返回可下载的音频地址");
+    } else if (!status) {
+      throw new Error("音频接口未返回任务状态");
+    }
+    await wait(3000, context.signal);
+  }
+}
+
+async function generateRelayAudio(context: OpenAiContext, provider: ConfiguredMediaProvider, request: AudioRequest): Promise<MediaAsset[]> {
+  const base = baseUrl(provider);
+  const body = await relayAudioBody(context, provider, base, request);
+  const response = await context.tool.fetch(`${base}/audios`, {
+    method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    if (response.status === 404 || response.status === 405) {
+      throw Object.assign(new Error("音频接口不可用：该中转未提供标准 /audio/speech，也未提供 /audios 音频生成接口"), { status: response.status });
+    }
+    throw await responseError(response);
+  }
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.startsWith("audio/")) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.byteLength) throw new Error("音频接口未返回音频");
+    if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成音频不能超过 100 MB");
+    return [{ type: "binary", data: bytes, mediaType: "audio", mimeType: audioMime(undefined, contentType) }];
+  }
+  const raw = await readJson(response);
+  const payload = unwrap(raw);
+  const jobId = textField(payload, ["id", "task_id", "taskId"]);
+  const urls = audioOutputUrls(raw, payload);
+  const status = textField(payload, ["status", "state"]).toLowerCase();
+  if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+    const detail = errorDetail(payload);
+    throw new Error(`音频生成失败${detail ? `：${detail}` : ""}`);
+  }
+  const completed = ["completed", "complete", "succeeded", "success", "done"].includes(status);
+  if (urls.length && (completed || !status) && payload.download_ready !== false) return downloadRelayAudio(context, provider, base, urls);
+  if (!jobId) throw new Error("音频接口未返回任务 ID");
+  await context.saveTaskData?.({ jobId, mediaType: "audio" });
+  return waitForRelayAudio(context, provider, jobId);
+}
+
 async function generateAudio(context: OpenAiContext, provider: ConfiguredMediaProvider, request: AudioRequest): Promise<MediaAsset[]> {
   const model = modelOf(provider, request.model);
   if (!model) throw new Error("所选媒体模型不存在，请重新选择");
@@ -277,7 +438,12 @@ async function generateAudio(context: OpenAiContext, provider: ConfiguredMediaPr
   const response = await context.tool.fetch(`${baseUrl(provider)}/audio/speech`, {
     method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(body),
   });
-  if (!response.ok) throw await responseError(response);
+  if (!response.ok) {
+    if (response.status !== 404 && response.status !== 405) throw await responseError(response);
+    await response.body?.cancel();
+    // ACT: iooai 等中继把音频生成放在 /v1/audios；标准路径明确不存在时自动回退，旧供应商配置无需改动。
+    return generateRelayAudio(context, provider, request);
+  }
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (!bytes.byteLength) throw new Error("音频接口未返回音频");
   if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成音频不能超过 100 MB");
@@ -427,7 +593,8 @@ export function createOpenAiMediaProvider(provider: ConfiguredMediaProvider, opt
     generateAudio: async function(this: OpenAiContext, request: AudioRequest) { return generateAudio(this, provider, request); },
     resumeTask: async function(this: OpenAiContext, data: ProviderTaskData) {
       const jobId = typeof data.jobId === "string" ? data.jobId : "";
-      if (!jobId) throw new Error("视频任务缺少任务 ID");
+      if (!jobId) throw new Error("生成任务缺少任务 ID");
+      if (data.mediaType === "audio") return waitForRelayAudio(this, provider, jobId);
       return waitForVideo(this, provider, jobId);
     },
   };
