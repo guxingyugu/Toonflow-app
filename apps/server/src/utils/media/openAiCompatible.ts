@@ -267,10 +267,12 @@ async function generateAudio(context: OpenAiContext, provider: ConfiguredMediaPr
   if (!model) throw new Error("所选媒体模型不存在，请重新选择");
   const input = (request.text ?? request.prompt ?? "").trim();
   if (!input) throw new Error("请输入音频文本");
-  const voice = request.voice?.trim() || model.voices?.[0]?.voice?.trim();
-  if (!voice) throw new Error("请选择音色，并在模型配置中填写可用音色");
-  const format = request.format?.trim() || "mp3";
-  const body: Record<string, unknown> = { model: request.model, input, voice, response_format: format };
+  // ACT: 部分中继的音频模型有内置默认音色，不需要也不接受 OpenAI 的 voice 字段；未指定音色时省略。
+  const voice = request.voice?.trim() || model.voices?.map(item => item.voice?.trim()).find(Boolean) || "";
+  const requestedFormat = request.format?.trim() || "mp3";
+  const format = requestedFormat === "ogg_opus" ? "opus" : requestedFormat;
+  const body: Record<string, unknown> = { model: request.model, input, response_format: format };
+  if (voice) body.voice = voice;
   if (request.speed != null) body.speed = request.speed;
   const response = await context.tool.fetch(`${baseUrl(provider)}/audio/speech`, {
     method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(body),
@@ -345,6 +347,37 @@ async function waitForVideo(context: OpenAiContext, provider: ConfiguredMediaPro
   }
 }
 
+type VideoStyle = "openai" | "newapi";
+
+async function createVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, style: VideoStyle,
+  request: VideoRequest, reference: MediaInput | undefined, fields: Record<string, string>, size: string | undefined) {
+  if (style === "newapi") {
+    const form = new FormData();
+    form.set("model", request.model);
+    form.set("prompt", request.prompt);
+    if (request.duration != null) form.set("duration", String(request.duration));
+    if (size) {
+      const [width, height] = size.split("x");
+      if (width && height) {
+        form.set("width", width);
+        form.set("height", height);
+      }
+    }
+    if (reference) form.set("image", await mediaDataUrl(reference));
+    return context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
+  }
+  if (reference) {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    const blob = await mediaBlob(reference, context.tool.fetch);
+    form.append("input_reference", blob, referenceName(reference, "reference"));
+    return context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
+  }
+  return context.tool.fetch(`${base}/videos`, {
+    method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(fields),
+  });
+}
+
 async function generateVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, request: VideoRequest): Promise<MediaAsset[]> {
   const model = modelOf(provider, request.model);
   if (!model) throw new Error("所选媒体模型不存在，请重新选择");
@@ -358,31 +391,14 @@ async function generateVideo(context: OpenAiContext, provider: ConfiguredMediaPr
   const size = videoSize(request);
   if (size) fields.size = size;
   const base = baseUrl(provider);
-  let response: Response;
-  if (provider.videoApi === "newapi") {
-    const form = new FormData();
-    form.set("model", request.model);
-    form.set("prompt", request.prompt);
-    if (request.duration != null) form.set("duration", String(request.duration));
-    if (size) {
-      const [width, height] = size.split("x");
-      if (width && height) {
-        form.set("width", width);
-        form.set("height", height);
-      }
-    }
-    if (reference) form.set("image", await mediaDataUrl(reference));
-    response = await context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
-  } else if (reference) {
-    const form = new FormData();
-    for (const [name, value] of Object.entries(fields)) form.set(name, value);
-    const blob = await mediaBlob(reference, context.tool.fetch);
-    form.append("input_reference", blob, referenceName(reference, "reference"));
-    response = await context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
-  } else {
-    response = await context.tool.fetch(`${base}/videos`, {
-      method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(fields),
-    });
+  const hostname = new URL(base).hostname.toLowerCase();
+  const explicit = provider.videoApi;
+  const preferred: VideoStyle = explicit ?? (hostname === "api.openai.com" || hostname.endsWith(".openai.com") ? "openai" : "newapi");
+  let response = await createVideo(context, provider, base, preferred, request, reference, fields, size);
+  if (!response.ok && !explicit && [400, 404, 405, 422].includes(response.status)) {
+    // 自动模式下被明确拒绝（4xx）时换另一种视频接口风格重试；已受理的任务不会重试。
+    await response.body?.cancel();
+    response = await createVideo(context, provider, base, preferred === "openai" ? "newapi" : "openai", request, reference, fields, size);
   }
   if (!response.ok) throw await responseError(response);
   const payload = unwrap(await response.json());
