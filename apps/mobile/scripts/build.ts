@@ -28,7 +28,7 @@ function requireFile(path: string, help: string) {
 }
 
 // ACT: 使用仓库内公开的默认签名，保证不同 CI 构建可覆盖安装；商店发布需改用专用签名。
-requireFile(join(mobileRoot, "native/defaultSigning.keystore"), "请使用包含默认签名文件的完整源码。");
+const signingKeystore = requireFile(join(mobileRoot, "native/defaultSigning.keystore"), "请使用包含默认签名文件的完整源码。");
 requireFile(join(sdkRoot, "platforms/android-37.1/package.xml"), "请使用 SDK Manager 安装 Android SDK Platform 37.1。");
 requireFile(join(sdkRoot, "platforms/android-37.1/android.jar"), "请安装 Android SDK Platform 37.1。");
 const aapt = requireFile(join(sdkRoot, "build-tools/36.0.0/aapt2.exe"), "请安装 Android SDK Build Tools 36.0.0。");
@@ -134,6 +134,28 @@ await run([
   release ? "assembleRelease" : "assembleDebug",
 ], join(mobileRoot, "native"));
 const variant = release ? "release" : "debug";
-await copyFile(join(buildRoot, "native/outputs/apk", variant, `toonflowMobile-${variant}.apk`), apk);
-await run([java, "-jar", signer, "verify", "--verbose", apk]);
+const gradleApk = join(buildRoot, "native/outputs/apk", variant, `toonflowMobile-${variant}.apk`);
+if (existsSync(apk)) await rm(apk, { force: true });
+// ACT: AGP 9.4 对 minSdk 24+ 默认只写 v2/v3 签名，而 vivo / OriginOS、荣耀等系统安装器会校验 v1 证书。
+// 用 apksigner 显式重新签名，确保 v1 + v2 + v3 全部存在，避免安装时提示“软件包似乎无效 / 缺乏开发者证书”。
+await run([
+  java, "-jar", signer, "sign", "--ks", signingKeystore,
+  "--ks-pass", "pass:android", "--ks-key-alias", "androiddebugkey", "--key-pass", "pass:android",
+  "--v1-signing-enabled", "true", "--v2-signing-enabled", "true",
+  "--v3-signing-enabled", "true", "--v4-signing-enabled", "false",
+  "--out", apk, "--in", gradleApk,
+]);
+// --min-sdk-version 23 会强制校验 v1 签名，避免只看到 v2/v3 通过而漏掉 vivo 等安装器依赖的 JAR 证书。
+const verification = Bun.spawn([java, "-jar", signer, "verify", "--verbose", "--min-sdk-version", "23", apk], { stdout: "pipe", stderr: "pipe" });
+const [verificationOutput, verificationError, verificationExitCode] = await Promise.all([
+  verification.stdout.text(), verification.stderr.text(), verification.exited,
+]);
+console.log(verificationOutput.trim());
+if (verificationError.trim()) console.error(verificationError.trim());
+if (verificationExitCode !== 0) throw new Error("APK 签名校验失败");
+if (!verificationOutput.includes("Verified using v1 scheme (JAR signing): true")
+  || !verificationOutput.includes("Verified using v2 scheme (APK Signature Scheme v2): true")
+  || !verificationOutput.includes("Verified using v3 scheme (APK Signature Scheme v3): true")) {
+  throw new Error("APK 必须同时包含 v1、v2 与 v3 签名，避免 vivo / 荣耀等系统安装器拒绝安装");
+}
 console.log(`APK 已生成：${apk}`);
