@@ -1,5 +1,7 @@
 <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=200&section=header&text=Toonflow&fontSize=90&fontColor=ffffff&animation=fadeIn&fontAlignY=50" alt="Toonflow" width="100%" />
 
+> **gxyg 二开版**：本仓库由 guxingyugu（gxyg）基于 [HBAI-Ltd/Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app) 二次开发。二开开发分支固定为 [`gxyg`](https://github.com/guxingyugu/Toonflow-app/tree/gxyg)，`master` 仅用于同步上游，不直接提交二开改动。原项目版权与 MIT 许可保持不变。
+
 <p>
   <a href="https://github.com/HBAI-Ltd/Toonflow-app">
     <img src="https://img.shields.io/badge/GitHub-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub" />
