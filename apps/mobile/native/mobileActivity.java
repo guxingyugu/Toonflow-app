@@ -378,7 +378,7 @@ public class mobileActivity extends Activity {
     browserStage = "systemProbe";
     mainHandler.removeCallbacks(browserTimeout);
     mainHandler.postDelayed(browserTimeout, 30000);
-    Uri probeUrl = localOrigin.buildUpon().appendQueryParameter("probe", "1");
+    Uri.Builder probeUrl = localOrigin.buildUpon().appendQueryParameter("probe", "1");
     if (isTablet) probeUrl.appendQueryParameter("tablet", "1");
     loadBrowserUrl(probeUrl.build().toString());
   }
