@@ -173,8 +173,27 @@ export const privacySettings = computed(() => {
   };
 });
 
-export type CustomProviderModel = { id: string; label: string; contextWindow?: number; maxOutputTokens?: number; reasoningEfforts?: ReasoningEfforts };
-export type CustomProvider = { id: string; label: string; icon?: string; version?: string; apiUrl: string; apiKey: string; headers?: Record<string, string>; protocol: string; cli?: string; models: CustomProviderModel[] };
+export type CustomProviderModel = {
+  id: string;
+  label: string;
+  type?: "text" | "image" | "video" | "audio";
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  reasoningEfforts?: ReasoningEfforts;
+  index?: number;
+  tags?: { text: string; style: string }[];
+  icon?: string;
+  think?: boolean;
+  associationSkills?: string;
+  mode?: (string | string[])[];
+  audio?: boolean | "optional";
+  imageSizes?: string[];
+  imageRatios?: string[];
+  durationResolutionMap?: { duration: number[]; resolution: string[]; ratio?: string[] }[];
+  voices?: { title: string; voice: string }[];
+  rules?: Record<string, unknown>[];
+};
+export type CustomProvider = { id: string; label: string; icon?: string; version?: string; apiUrl: string; apiKey: string; headers?: Record<string, string>; protocol: string; cli?: string; videoApi?: "openai" | "newapi"; models: CustomProviderModel[] };
 export const toonflowAccountToken = computed(() => {
   const account = settings.value.toonflowAccount as { token?: unknown } | null | undefined;
   return typeof account?.token === "string" ? account.token.trim() : "";
@@ -317,8 +336,11 @@ function notifyProviderChanges(previous: Record<string, unknown>, accountProvide
     return;
   }
   const switchChanged = changed("disabledProviders", {});
-  if (switchChanged || changed("customProviders", [])) invalidateNodeModels("language");
-  if (switchChanged) invalidateNodeModels("media");
+  if (switchChanged || changed("customProviders", [])) {
+    // 自定义供应商可以同时提供文本与图片/视频/音频模型。
+    invalidateNodeModels("language");
+    invalidateNodeModels("media");
+  }
 }
 
 // 只覆盖本窗口改过的项。外观、通用设置按字段合并，stores 按每个 store 的键合并，其余按顶层项合并。

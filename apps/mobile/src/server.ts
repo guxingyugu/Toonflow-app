@@ -41,8 +41,9 @@ app.use((request, response, next) => {
   if (request.method === "GET" && request.path === "/" && request.query.token === token) {
     response.cookie("toonflowMobile", token, { httpOnly: true, sameSite: "strict", path: "/" });
     const engine = request.query.engine === "gecko" ? "&engine=gecko" : "";
-    response.redirect(request.query.probe === "1" ? `/?mobile=1&probe=1${engine}`
-      : `/?mobile=1${engine}${connection.remote ? "&remote=1" : ""}`);
+    const tablet = request.query.tablet === "1" ? "&tablet=1" : "";
+    response.redirect(request.query.probe === "1" ? `/?mobile=1&probe=1${tablet}${engine}`
+      : `/?mobile=1${tablet}${engine}${connection.remote ? "&remote=1" : ""}`);
     return;
   }
   if (!(request.get("cookie") ?? "").split(";").some(value => value.trim() === `toonflowMobile=${token}`)) {

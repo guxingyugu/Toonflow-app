@@ -47,7 +47,7 @@ $env:androidRelease = '1'
 bun run --cwd apps/mobile build
 ```
 
-`setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；随后由 AGP 9.4.0 自动安装所需 SDK，并准备 GeckoView 及其构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。GeckoView 的 Java、资源与 ARM64 原生内核由 Android 构建工具合并进 APK。
+`setup` 显式下载固定版本 ARM64 Android Bun 和 Gradle 9.6.0，校验 SHA256 后分别缓存到 `build/mobile/runtime`、`build/mobile/gradle`；同时下载并校验 Android ARM64 FFmpeg 8.1.3（GPL 版，含 `ffmpeg` 与 `ffprobe`）到 `build/mobile/ffmpeg`。随后由 AGP 9.4.0 自动安装所需 SDK，并准备 GeckoView 及其构建依赖，Gradle 缓存位于 `build/mobile/gradleHome`。SDK 自动安装要求该目录已接受许可。`build` 使用 `--offline` 并禁止 SDK 下载；缺少 SDK 或缓存时先重新执行 `setup`。GeckoView 的 Java、资源与 ARM64 原生内核由 Android 构建工具合并进 APK。
 
 `build` 先调用根目录的 `build:server`，构建节点、工具、扩展、前端、后端及 MCP，再将移动端服务与 MCP stdio 入口一起构建，共享重复依赖。APK 的 payload 包含 `server.js`、`stdio.js`、共享代码块、`web`、`nodes`、`tools`、`ext`、`skills` 和 Photon 的 JS/WASM 包；anydoc 只带包本体与 WASM 回退，不携带构建机的原生平台包（如 `win32-x64`）；内置供应商列表与源码在线获取，团队保持当前仓库未内置打包的状态。payload 内容生成 `revision.txt`，用于随构建更新内置插件；整个 payload 打成 tar 后以 zstd 19 级压缩为 `assets/payload.tar.zst`（APK 内不再二次压缩），版本标识另存为 `assets/payloadRevision.txt`，版本未变时启动不解压。发行包启用 R8 代码优化与资源裁剪，保留 Gecko 官方消费者规则及完整 ARM64 内核。
 
@@ -97,7 +97,7 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
 - 复用真实 Toonflow 前后端与插件；Bun 仅监听本机随机端口，应用会话鉴权覆盖页面、接口和流式请求。
 - 在线模型和媒体供应商仍需要联网及有效配置；本地安装不等于离线运行云端模型。
-- FFmpeg 当前没有 Android 发行包，转码、抽帧等依赖 FFmpeg 的功能暂不可用；不能将 Linux 二进制直接用于 Android。
+- APK 内置 Android ARM64 的 FFmpeg 8.1.3 与 ffprobe（x264 / x265 / mp3lame 已启用），转码、抽帧与音频处理等可在平板/手机上本地运行，不依赖系统安装；APK 会增大约 55 MB，GPL 许可与源码说明见 [thirdParty.md](thirdParty.md)。
 - Activity 退出时停止 Bun；没有后台长任务或前台服务。
 - Bun Android 仍为实验性支持。MuMu 的验证不能代替 ARM64 真机验证；真实手机上的系统 WebView / GeckoView 切换、离线启动、相机、文件导入导出、内存、媒体编解码及后台行为仍需单独确认。
 - 支持 Windows 本地构建和 GitHub Actions APK 构建与签名，不包含应用商店上架流程。

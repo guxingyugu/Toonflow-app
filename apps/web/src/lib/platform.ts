@@ -2,6 +2,7 @@
 const parameters = new URLSearchParams(window.location.search);
 const desktop = parameters.get("desktop") === "1";
 const mobile = parameters.get("mobile") === "1";
+const tablet = mobile && parameters.get("tablet") === "1";
 const remoteConnection = (mobile || desktop) && parameters.get("remote") === "1";
 const platformSimulationValues = ["actual", "browser", "windowsDesktop", "macDesktop", "mobile"] as const;
 
@@ -9,6 +10,7 @@ const platformSimulationValues = ["actual", "browser", "windowsDesktop", "macDes
 export const actualPlatform = {
   isDesktop: desktop,
   isMobile: mobile,
+  isTablet: tablet,
   isRemoteConnection: remoteConnection,
   isLocalDesktop: desktop && !remoteConnection,
   isLocalMobile: mobile && !remoteConnection,
@@ -18,6 +20,7 @@ export const actualPlatform = {
 
 export const platformSimulation = platformSimulationValues.find(value => value === parameters.get("simulatePlatform")) ?? "actual";
 export const isMobile = platformSimulation === "actual" ? actualPlatform.isMobile : platformSimulation === "mobile";
+export const isTablet = actualPlatform.isTablet;
 export const isDesktop = platformSimulation === "actual" ? actualPlatform.isDesktop : platformSimulation === "windowsDesktop" || platformSimulation === "macDesktop";
 export const isRemoteConnection = actualPlatform.isRemoteConnection;
 export const isLocalDesktop = isDesktop && !isRemoteConnection;

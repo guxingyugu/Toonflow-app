@@ -1,4 +1,4 @@
-import { existsSync, mkdir, rename, writeAtomic } from "@toonflow/file";
+import { existsSync, mkdir, rename, rm, writeAtomic } from "@toonflow/file";
 import { file } from "@toonflow/file/bun";
 import { join, resolve } from "node:path";
 
@@ -37,6 +37,59 @@ for (const runtime of runtimes) {
   if (await result.exited !== 0) throw new Error(`解压 Bun 失败：${archive}`);
   await rename(`${destination}.part`, destination);
   console.log(`已准备 ${destination}`);
+}
+
+const ffmpegRelease = "v8.1.3-r1";
+const ffmpegRoot = join(buildRoot, "ffmpeg");
+const ffmpegArchive = join(ffmpegRoot, `ffmpeg_android_aarch64_gpl-${ffmpegRelease}.tar.gz`);
+const ffmpegArchiveSha256 = "eb14e1780962faa245a74548a911ac1381666dd29731dcb7cfa0fa62dddeeac1";
+const ffmpegTools = [
+  { name: "ffmpeg", sha256: "cf3d61ec251e81b464e8d3a8d827f6c8240c54fcf9e95e102edd2ce3273d1303" },
+  { name: "ffprobe", sha256: "4809ae4d73858a9e8f87239dc10b36a272a38efeb0ee1fec9d757a3446179f3e" },
+];
+const digest = async (path: string) => new Bun.CryptoHasher("sha256").update(await file(path).arrayBuffer()).digest("hex");
+await mkdir(ffmpegRoot, { recursive: true });
+if (!existsSync(ffmpegArchive)) {
+  const url = `https://github.com/yearsyan/ffmpeg-android-build/releases/download/${ffmpegRelease}/ffmpeg_android_aarch64_gpl.tar.gz`;
+  console.log(`下载 Android FFmpeg 8.1.3（GPL，含 ffmpeg 与 ffprobe）`);
+  let archive: Uint8Array | undefined;
+  let lastError: unknown;
+  // ACT: 先试镜像再试 GitHub 官方；两种来源都按固定 SHA-256 校验，来源不影响文件内容。
+  for (const source of [`https://gh-proxy.org/${url}`, url]) {
+    try {
+      const response = await fetch(source);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== ffmpegArchiveSha256) throw new Error("下载内容校验失败");
+      archive = bytes;
+      break;
+    } catch (error) {
+      lastError = error;
+      console.warn(`从 ${source} 下载 FFmpeg 失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (!archive) throw new Error(`下载 Android FFmpeg 失败：${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  await writeAtomic(ffmpegArchive, archive);
+}
+if (await digest(ffmpegArchive) !== ffmpegArchiveSha256) {
+  throw new Error(`FFmpeg 缓存校验失败，请移除后重新执行 bun run --cwd apps/mobile setup：${ffmpegArchive}`);
+}
+for (const tool of ffmpegTools) {
+  const destination = join(ffmpegRoot, tool.name);
+  if (existsSync(destination) && await digest(destination) === tool.sha256) continue;
+  const temporary = join(ffmpegRoot, `${tool.name}.extract`);
+  await rm(temporary, { recursive: true, force: true });
+  await mkdir(temporary, { recursive: true });
+  const extraction = Bun.spawn([
+    "tar.exe", "-xzf", ffmpegArchive, "-C", temporary, "--strip-components=2",
+    `ffmpeg_android_aarch64_gpl/bin/${tool.name}`,
+  ], { stdout: "inherit", stderr: "inherit" });
+  if (await extraction.exited !== 0) throw new Error(`解压 Android FFmpeg 失败：${tool.name}`);
+  const extracted = join(temporary, tool.name);
+  if (!existsSync(extracted) || await digest(extracted) !== tool.sha256) throw new Error(`Android FFmpeg 校验失败：${tool.name}`);
+  await rename(extracted, destination);
+  await rm(temporary, { recursive: true, force: true });
+  console.log(`已准备 Android ${tool.name}`);
 }
 
 const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;

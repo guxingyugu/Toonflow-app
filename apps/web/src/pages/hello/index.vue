@@ -13,7 +13,7 @@
         <el-button
           type="primary"
           :loading="saving"
-          :disabled="!customProviders.some((provider) => provider.models.length)"
+          :disabled="!customProviders.some((provider) => provider.models.some((model) => (model.type ?? 'text') === 'text'))"
           @click="completeSetup">
           开始使用
         </el-button>

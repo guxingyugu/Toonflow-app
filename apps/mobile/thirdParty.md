@@ -16,6 +16,18 @@ APK 内置官方 Android ARM64 Bun 1.4.5，位于 `lib/arm64-v8a/libbun.so`，�
 
 Bun 本体采用 MIT，静态链接的 JavaScriptCore/WebKit 等组件保留各自许可证；下方原文保留了上游组件清单、源码和重新链接说明。正式分发时须履行对应组件的许可与重新链接要求。
 
+## FFmpeg 8.1.3（Android ARM64，GPL 版）
+
+APK 内置预编译的静态 `ffmpeg` 与 `ffprobe` 可执行文件，分别位于 `lib/arm64-v8a/libffmpeg.so` 与 `lib/arm64-v8a/libffprobe.so`，由本地 Bun 后端通过 `TOONFLOW_FFMPEG_PATH` / `TOONFLOW_FFPROBE_PATH` 调用，可离线完成音视频转码、抽帧与编辑。二进制未修改。
+
+- 构建来源：[yearsyan/ffmpeg-android-build](https://github.com/yearsyan/ffmpeg-android-build) 的 [v8.1.3-r1](https://github.com/yearsyan/ffmpeg-android-build/releases/tag/v8.1.3-r1) GPL Android ARM64 归档
+- 归档：`ffmpeg_android_aarch64_gpl.tar.gz`，SHA-256 `eb14e1780962faa245a74548a911ac1381666dd29731dcb7cfa0fa62dddeeac1`
+- `ffmpeg` SHA-256 `cf3d61ec251e81b464e8d3a8d827f6c8240c54fcf9e95e102edd2ce3273d1303`
+- `ffprobe` SHA-256 `4809ae4d73858a9e8f87239dc10b36a272a38efeb0ee1fec9d757a3446179f3e`
+- 构建配置启用 `--enable-gpl`，包含 libx264、libx265、libmp3lame、aom、dav1d 等组件，静态链接，目标 ABI 为 Android `arm64-v8a`
+- FFmpeg 源码：<https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz>（上游仓库 <https://github.com/FFmpeg/FFmpeg>），构建脚本与组件版本见上述构建仓库
+- 许可：FFmpeg（GPL 构建）与 libx264、libx265 为 GPL，libmp3lame 为 LGPL；GPL v2 完整原文随 APK 保存在 `assets/ffmpegLicense.txt`。正式分发时须履行对应许可证的源码提供、版权声明等要求。
+
 ## GeckoView 157.0.20261005135250
 
 APK 内置 Mozilla 官方 `org.mozilla.geckoview:geckoview-arm64-v8a:157.0.20261005135250`，包含 Gecko 157.0.1 ARM64 内核，未修改上游 SDK 或原生二进制。系统 WebView 能力不足时启用 GeckoView，执行同样的能力预检，通过后加载本机页面；运行时无需下载内核。

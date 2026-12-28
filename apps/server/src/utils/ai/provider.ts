@@ -46,22 +46,46 @@ export function compareModelIndex(left: { index?: number }, right: { index?: num
   return (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER);
 }
 
+const providerMediaModelSchema = z.object({
+  type: z.enum(["text", "image", "video", "audio"]).optional(),
+  think: z.boolean().optional(),
+  mode: z.array(z.union([z.string(), z.array(z.string())])).optional(),
+  associationSkills: z.string().optional(),
+  audio: z.union([z.boolean(), z.literal("optional")]).optional(),
+  imageSizes: z.array(z.string()).optional(),
+  imageRatios: z.array(z.string()).optional(),
+  durationResolutionMap: z.array(z.object({
+    duration: z.array(z.number()),
+    resolution: z.array(z.string()),
+    ratio: z.array(z.string()).optional(),
+  }).catchall(z.json())).optional(),
+  voices: z.array(z.object({
+    title: z.string(),
+    voice: z.string(),
+  }).catchall(z.json())).optional(),
+  rules: z.array(z.record(z.string(), z.json())).optional(),
+});
+
+const providerModelSchema = providerMediaModelSchema.extend({
+  id: z.string(), label: z.string(),
+  contextWindow: z.number().int().positive().optional(),
+  maxOutputTokens: z.number().int().positive().optional(),
+  reasoningEfforts: reasoningEffortsSchema.optional(),
+  tags: modelTagsSchema.optional(),
+  index: z.number().optional(),
+  icon: modelIconSchema.optional(),
+}).catchall(z.json());
+
 export const providerSchema = z.object({
   apiUrl: z.url({ protocol: /^https?$/ }),
   apiKey: z.string(),
   headers: providerHeadersSchema.optional(),
   protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages"]),
+  // OpenAI 官方视频接口与 NewAPI / One API 的 /v1/videos 字段不同，由用户选择使用的风格。
+  videoApi: z.enum(["openai", "newapi"]).optional(),
   maxRequestImageBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   maxRequestBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
-  models: z.array(z.object({
-    id: z.string(), label: z.string(),
-    contextWindow: z.number().int().positive().optional(),
-    maxOutputTokens: z.number().int().positive().optional(),
-    reasoningEfforts: reasoningEffortsSchema.optional(),
-    tags: modelTagsSchema.optional(),
-    index: z.number().optional(),
-    icon: modelIconSchema.optional(),
-  })),
+  models: z.array(providerModelSchema),
 });
 
 // cli 协议在本机启动命令行、不经 HTTP，只用于本机自定义供应商；多租户共用的 providerSchema 保持仅 HTTP。

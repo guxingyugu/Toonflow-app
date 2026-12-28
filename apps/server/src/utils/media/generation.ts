@@ -7,6 +7,7 @@ import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference
 import conf from "@/utils/conf";
 import { compareModelIndex, getAccountProvider, isProviderDisabled, withOfficialBalanceHint } from "@/utils/ai/provider";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
+import { createOpenAiMediaProvider, getOpenAiMediaProvider, listOpenAiMediaProviders } from "@/utils/media/openAiCompatible";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { withWorkspaceWrite } from "@/utils/workspace/projects";
 import { beginGeneration, getProviderPrice } from "@/utils/media/billing";
@@ -81,7 +82,7 @@ function imageOptions(value: unknown, pattern: RegExp) {
 
 export async function listMediaModels(onEmpty?: EmptyModelReporter): Promise<MediaModel[]> {
   if (isEnabled()) return platformModels().mediaCatalog(onEmpty);
-  const installedProviders = await listMediaProviders();
+  const installedProviders = [...await listMediaProviders(), ...listOpenAiMediaProviders()];
   installedProviders.sort((left, right) => Number(right.id === "toonflow") - Number(left.id === "toonflow"));
   // ACT: 模型能力以已安装源码为准，读取目录不请求在线预设；旧源码需更新后才能获得新增能力。
   return installedProviders.filter(provider => (provider.id !== "toonflow" || !!getAccountProvider()) && !isProviderDisabled("media", provider.id)).flatMap(provider => provider.models.toSorted(compareModelIndex).flatMap(model => {
@@ -227,6 +228,12 @@ async function upstreamProvider(upstream: MediaUpstream, request: MediaGeneratio
 async function configuredProvider(request: MediaGenerationRequest, mediaType: "image" | "video" | "audio", signal?: AbortSignal, directory?: string,
   saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false, log?: TaskLog) {
   if (isEnabled()) invalid("多租户媒体生成必须通过持久任务提交");
+  const openAi = getOpenAiMediaProvider(request.providerId);
+  if (openAi) {
+    if (!resume && isProviderDisabled("media", openAi.id)) invalid("该供应商已停用，请在「媒体模型」设置中启用");
+    if (!resume && !openAi.models.some(model => model.id === request.modelId && model.type === mediaType)) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
+    return { provider: createOpenAiMediaProvider(openAi, { signal, saveTaskData }), request };
+  }
   const info = await getMediaProvider(request.providerId);
   // ACT: 停用只拦截新请求；已接单任务仍可恢复，避免已扣费的结果丢失。
   if (!resume && isProviderDisabled("media", info.id)) invalid("该供应商已停用，请在「媒体模型」设置中启用");

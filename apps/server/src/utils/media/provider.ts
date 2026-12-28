@@ -712,13 +712,38 @@ export async function loadMediaProviderSource(source: string, config: Record<str
   await module.evaluate({ timeout: 1000 });
   signal?.throwIfAborted();
   const definition = (module.namespace as { default: Provider }).default;
+  return createMediaProviderRuntime(definition, {
+    config, signal, fetchRequest, saveTaskData, log,
+    sourceRevision: createHash("sha256").update(source).digest("hex"),
+    terminal: async (command, options) => {
+      // 只放行已安装且经过命令行确认的源码；调试、预览中的未安装源码与账号供应商不能调用。
+      const allowed = terminal && id !== "toonflow" && getRuntimePlatform().local && !isEnabled()
+        && (await getMediaProvider(id).catch(() => undefined))?.source === source;
+      if (!allowed) invalid("只有已安装并确认命令行调用的桌面端供应商才能运行本机命令", 403);
+      return runTerminal(command, options, signal, cwd);
+    },
+  });
+}
+
+// 媒体运行时统一包装：TS 供应商和内置 OpenAI 兼容供应商共享日志、取消、错误说明和任务恢复约定。
+export function createMediaProviderRuntime(definition: Provider, options: {
+  config?: Record<string, unknown>;
+  signal?: AbortSignal;
+  fetchRequest?: typeof fetch;
+  cwd?: string;
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+  log?: TaskLog;
+  sourceRevision: string;
+  terminal: ProviderTools["terminal"];
+}) {
+  const { config = {}, signal, fetchRequest = fetch, cwd, saveTaskData, log, sourceRevision, terminal } = options;
   const rules = Array.isArray(definition.rules) ? definition.rules : [];
   const providerConfig = { ...Object.fromEntries(rules.map(rule => [rule.field, rule.value])), ...structuredClone(config) };
   const provider = {
     ...definition,
     // 查询上下文使用原始注入 fetch，避免继承某次生成请求的取消信号。
     queryFetch: fetchRequest,
-    sourceRevision: createHash("sha256").update(source).digest("hex"),
+    sourceRevision,
     config: providerConfig,
     signal,
     saveTaskData: typeof definition.resumeTask === "function" && saveTaskData
@@ -738,13 +763,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         if (!cwd) throw new Error("当前操作没有工作目录，无法使用 FFmpeg");
         return createWorkspaceFfmpeg(cwd, signal);
       },
-      terminal: async (command, options) => {
-        // 只放行已安装且经过命令行确认的源码；调试、预览中的未安装源码与账号供应商不能调用。
-        const allowed = terminal && id !== "toonflow" && getRuntimePlatform().local && !isEnabled()
-          && (await getMediaProvider(id).catch(() => undefined))?.source === source;
-        if (!allowed) invalid("只有已安装并确认命令行调用的桌面端供应商才能运行本机命令", 403);
-        return runTerminal(command, options, signal, cwd);
-      },
+      terminal,
     } satisfies ProviderTools,
   };
   for (const [name, generate] of [
@@ -800,7 +819,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         const info = error as { name?: unknown; message?: unknown; code?: unknown; status?: unknown } | null;
         if (signal?.aborted || info?.name === "AbortError") throw error;
         // ACT: 兼容旧 Toonflow 供应商的普通错误；仅明确任务终态补标，查询异常仍保留复查。
-        const taskFailed = id === "toonflow" && !overlappingRequests && failure?.taskFailed === true && info?.code === undefined;
+        const taskFailed = definition.id === "toonflow" && !overlappingRequests && failure?.taskFailed === true && info?.code === undefined;
         let message = mediaErrorMessage(error, provider.config) || (taskFailed ? "媒体生成失败" : "");
         if (!message) throw error;
         // ACT: 只补充串行请求中匹配的错误；并发时无法精确关联响应，由适配器使用 errorMessage 提取。

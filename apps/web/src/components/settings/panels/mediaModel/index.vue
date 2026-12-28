@@ -39,12 +39,38 @@
           </el-space>
         </div>
       </el-card>
+      <el-card v-for="item in customMediaProviders" :key="`openai-${item.id}`" class="providerItem" shadow="never">
+        <div class="providerHeader">
+          <div v-if="item.icon" class="providerMark" aria-hidden="true">
+            <img class="providerLogo" :src="item.icon" alt="" />
+          </div>
+          <div class="providerInfo">
+            <div class="providerHeading">
+              <el-text class="providerName" tag="strong">{{ item.label }}</el-text>
+              <el-tag size="small" type="info" effect="plain">OpenAI 兼容</el-tag>
+            </div>
+            <el-text class="providerId" size="small" type="info" :title="item.id">{{ item.id }}</el-text>
+          </div>
+          <providerSwitch scope="media" :providerId="item.id" :label="item.label" />
+        </div>
+        <div class="providerFooter">
+          <div class="providerMeta">
+            <el-text size="small" type="info">{{ mediaModelCount(item) }} 个媒体模型</el-text>
+          </div>
+          <el-space class="itemActions" wrap>
+            <el-button text :icon="IconPencil" @click="editCustomProvider(item)">编辑</el-button>
+          </el-space>
+        </div>
+      </el-card>
     </div>
     <div class="providerActions">
-      <el-button class="addButton" :icon="IconPlus" @click="openAdd">添加供应商</el-button>
+      <el-button class="addButton" :icon="IconPlus" @click="openCustomProvider()">添加 OpenAI 兼容供应商</el-button>
+      <el-button :icon="IconPlus" @click="openAdd">添加 TS 供应商</el-button>
     </div>
+    <el-text class="openAiHint" type="info" size="small">OpenAI 兼容供应商只需填写地址、密钥和模型，支持 OpenAI 官方、中转站以及 Ollama / LM Studio / vLLM 等本地服务，无需上传 TS 脚本。</el-text>
     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :provider="editingSourceProvider" @added="saveProviderItem" @saved="saveProviderItem" />
     <component :is="editProviderDialog" v-model="editorVisible" :provider="editingProvider" @saved="saveProviderItem" />
+    <component :is="addCustomProviderDialog" v-model="customProviderDialogVisible" :provider="editingCustomProvider" initialMode="custom" />
   </div>
 </template>
 
@@ -55,7 +81,7 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, shallo
 import { ElMessage } from "element-plus";
 import { IconPlus, IconPencil, IconTrash, IconDownload, IconCode, IconArrowUp } from "@tabler/icons-vue";
 import type { MediaProvider } from "@toonflow/provider-web/types";
-import { saveSettings } from "@/stores/settings";
+import { customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
 import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
 import { getBuiltinSource, useBuiltinUpgrades } from "@/lib/builtinProviders";
 import { withTerminalConfirm } from "@/lib/pluginInstallConfirmation";
@@ -67,12 +93,17 @@ defineProps<{ visible?: boolean }>();
 const upgradeVersion = useBuiltinUpgrades("media");
 const mediaProviderDialog = shallowRef<Component>();
 const editProviderDialog = shallowRef<Component>();
+const addCustomProviderDialog = shallowRef<Component>();
 const providers = ref<MediaProvider[]>([]);
 const visibleProviders = computed(() => providers.value.filter(item => item.id !== "toonflow"));
+const customMediaProviders = computed(() => customProviders.value.filter(item => item.id.toLowerCase() !== "toonflow"
+  && item.models.some(model => model.type === "image" || model.type === "video" || model.type === "audio")));
 const providerDialogVisible = ref(false);
 const editorVisible = ref(false);
 const editingProvider = ref<MediaProvider>();
 const editingSourceProvider = ref<MediaProvider>();
+const editingCustomProvider = ref<CustomProvider>();
+const customProviderDialogVisible = ref(false);
 const deletingFile = ref("");
 const fetchingFile = ref("");
 const upgradingFile = ref("");
@@ -105,6 +136,20 @@ function openAdd() {
   mediaProviderDialog.value ??= defineAsyncComponent(() => import("./addCustomProviderDialog.vue"));
   editingSourceProvider.value = undefined;
   providerDialogVisible.value = true;
+}
+
+function mediaModelCount(provider: CustomProvider) {
+  return provider.models.filter(model => model.type === "image" || model.type === "video" || model.type === "audio").length;
+}
+
+function openCustomProvider(provider?: CustomProvider) {
+  addCustomProviderDialog.value ??= defineAsyncComponent(() => import("../languageModel/addCustomProviderDialog.vue"));
+  editingCustomProvider.value = provider;
+  customProviderDialogVisible.value = true;
+}
+
+function editCustomProvider(provider: CustomProvider) {
+  openCustomProvider(provider);
 }
 
 function editProviderCode(provider: MediaProvider) {
@@ -188,3 +233,10 @@ function saveProviderItem(provider: MediaProvider) {
 </script>
 
 <style lang="scss" scoped src="@toonflow/provider-web/providerList.scss"></style>
+<style lang="scss" scoped>
+.openAiHint {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.6;
+}
+</style>

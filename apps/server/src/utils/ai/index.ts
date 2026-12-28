@@ -43,7 +43,7 @@ function buildConfiguredModel(providerId: string, modelId: string, execution?: T
     throw Object.assign(new Error(official ? "请先登录 Toonflow 账号并刷新供应商" : "请先在设置中配置模型供应商"), { status: official ? 401 : 400 });
   }
   const provider = parsed.data;
-  const model = resolved?.model ?? provider.models.find(item => item.id === modelId);
+  const model = resolved?.model ?? provider.models.find(item => item.id === modelId && (item.type ?? "text") === "text");
   if (!model) throw Object.assign(new Error("所选模型不存在，请重新选择"), { status: 400 });
   // cli 协议不经 HTTP；SDK 注册模型时要求非空地址，这里写入适配器 ID，供 streamCli 选择命令行工具。
   const baseUrl = provider.protocol === "cli" ? `cli://${provider.cli}` : getProviderBaseUrl(provider.apiUrl, provider.protocol);
@@ -63,8 +63,20 @@ export function configureAttempt(configured: ConfiguredModel, attempt: TextAttem
 
 export type ConfiguredModel = Awaited<ReturnType<typeof getConfiguredModel>>;
 
+// ACT: 无密钥的本机/局域网 OpenAI 兼容服务（Ollama、LM Studio、vLLM 等）沿用 SDK 占位密钥并取消鉴权头。
+// 公网地址仍要求显式密钥，不能把空密钥当成可直连的开放服务。
+function isLocalServiceHost(hostname: string) {
+  if (["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost") || hostname.endsWith(".local")) return true;
+  const octets = hostname.split(".").map(Number);
+  if (octets.length !== 4 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255)) return false;
+  return octets[0] === 10
+    || (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31)
+    || (octets[0] === 192 && octets[1] === 168)
+    || octets[0] === 127;
+}
+
 export function getLocalModelAuth({ provider, execution, baseUrl }: ConfiguredModel) {
-  if (execution || provider.apiKey || provider.protocol === "cli" || !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseUrl).hostname)) return;
+  if (execution || provider.apiKey || provider.protocol === "cli" || !isLocalServiceHost(new URL(baseUrl).hostname)) return;
   // SDK 要求非空密钥。仅在本机无密钥请求里满足 SDK 校验，用 null 取消它自动生成的鉴权头，保留用户指定的头。
   return { apiKey: "unused", headers: { authorization: null, "x-api-key": null, ...provider.headers } };
 }
@@ -75,7 +87,7 @@ export async function listAiModels(onEmpty?: EmptyModelReporter) {
     const parsed = localProviderSchema.and(z.object({ id: z.string().min(1), label: z.string() })).safeParse(item);
     if (!parsed.success || isProviderDisabled("text", parsed.data.id)) return [];
     const provider = parsed.data;
-    return provider.models.filter(model => model.id.trim()).sort(compareModelIndex).map(model => {
+    return provider.models.filter(model => model.id.trim() && (model.type ?? "text") === "text").sort(compareModelIndex).map(model => {
       const limits = getModelLimits(provider.id, model);
       return {
         providerId: provider.id, providerLabel: provider.label, protocol: provider.protocol, modelId: model.id, label: model.label, tags: model.tags, icon: model.icon,

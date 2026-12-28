@@ -29,6 +29,15 @@
             <el-checkbox v-for="item in imageModes" :key="item.value" :value="item.value">{{ item.label }}</el-checkbox>
           </el-checkbox-group>
         </el-form-item>
+        <template v-if="draft.type === 'image'">
+          <el-form-item label="图片尺寸">
+            <el-input-tag v-model="draft.imageSizes" placeholder="例如 1024x1024，输入后按回车" aria-label="图片尺寸" />
+            <p class="optionHint">填写模型支持的尺寸；OpenAI 图片常用 1024x1024、1536x1024、1024x1536。</p>
+          </el-form-item>
+          <el-form-item label="图片比例">
+            <el-input-tag v-model="draft.imageRatios" placeholder="例如 1:1、16:9，输入后按回车" aria-label="图片比例" />
+          </el-form-item>
+        </template>
         <template v-if="draft.type === 'video'">
           <el-form-item label="视频生成模式" required>
             <div class="videoModes">
@@ -86,6 +95,17 @@
             </div>
           </section>
         </template>
+        <el-form-item v-if="draft.type === 'audio'" label="可用音色">
+          <div class="voiceEditor">
+            <div v-for="(voice, index) in draft.voices" :key="index" class="voiceRow">
+              <el-input v-model="voice.title" placeholder="显示名称，如 女声" aria-label="音色显示名称" />
+              <el-input v-model="voice.voice" placeholder="接口音色值，如 alloy" aria-label="音色接口值" />
+              <el-button text type="danger" :icon="IconTrash" :aria-label="`删除音色 ${index + 1}`" @click="draft.voices.splice(index, 1)" />
+            </div>
+            <el-button size="small" :icon="IconPlus" @click="draft.voices.push({ title: '', voice: '' })">添加音色</el-button>
+            <p class="optionHint">文本转语音模型需填写音色；接口音色值原样传给模型服务，OpenAI 常用 alloy、nova、shimmer 等。</p>
+          </div>
+        </el-form-item>
         <details class="modelOptions">
           <summary>更多配置（JSON）</summary>
           <el-input v-model="options" type="textarea" dir="ltr" :rows="6" resize="vertical" aria-label="模型的更多配置" />
@@ -160,6 +180,8 @@ function createDraft() {
     imageMode: [] as string[], videoMode: [] as string[], mixedMode: [] as string[],
     mixedModeCount: { videoReference: 1, imageReference: 1, audioReference: 1 } as Record<string, number | undefined>,
     audio: "optional" as "optional" | boolean,
+    imageSizes: [] as string[], imageRatios: [] as string[],
+    voices: [] as { title: string; voice: string }[],
     durationResolutionMap: [{ duration: [] as string[], resolution: [] as string[], ratio: [] as string[] }],
   };
 }
@@ -209,6 +231,19 @@ watch(visible, (isVisible) => {
     if (remainingModes.length) extra.mode = remainingModes;
     else delete extra.mode;
   }
+  if (draft.value.type === "image") {
+    draft.value.imageSizes = Array.isArray(extra.imageSizes) ? extra.imageSizes.map(String) : [];
+    draft.value.imageRatios = Array.isArray(extra.imageRatios) ? extra.imageRatios.map(String) : [];
+    delete extra.imageSizes;
+    delete extra.imageRatios;
+  }
+  if (draft.value.type === "audio") {
+    draft.value.voices = Array.isArray(extra.voices) ? extra.voices.map(voice => ({
+      title: typeof voice?.title === "string" ? voice.title : "",
+      voice: typeof voice?.voice === "string" ? voice.voice : "",
+    })) : [];
+    delete extra.voices;
+  }
   if (draft.value.type === "video") {
     draft.value.audio = typeof extra.audio === "boolean" ? extra.audio : "optional";
     if (Array.isArray(extra.durationResolutionMap) && extra.durationResolutionMap.length) {
@@ -238,7 +273,12 @@ function confirmModel() {
     try { extra = JSON.parse(options.value); }
     catch { throw new Error("更多配置不是有效的 JSON"); }
     if (!extra || typeof extra !== "object" || Array.isArray(extra)) throw new Error("更多配置必须是 JSON 对象");
-    const fields = ["id", "label", "type", ...(draft.value.type === "video" ? ["audio", "durationResolutionMap"] : [])];
+    const fields = [
+      "id", "label", "type",
+      ...(draft.value.type === "image" ? ["imageSizes", "imageRatios"] : []),
+      ...(draft.value.type === "video" ? ["audio", "durationResolutionMap"] : []),
+      ...(draft.value.type === "audio" ? ["voices"] : []),
+    ];
     if (fields.some(field => field in extra)) throw new Error("已有表单项请直接在上方编辑");
     const value: MediaProviderModel = { ...extra, id, label, type: draft.value.type };
     const typeChanged = !model || value.type !== model.type;
@@ -272,6 +312,21 @@ function confirmModel() {
         if (!resolution.length || resolution.some(value => !value)) throw new Error(`请填写第 ${index + 1} 组分辨率`);
         return { ...row, duration, resolution, ...(ratio.length ? { ratio } : {}) };
       });
+    }
+    if (value.type === "image") {
+      const sizes = [...new Set(draft.value.imageSizes.map(item => item.trim()).filter(Boolean))];
+      const ratios = [...new Set(draft.value.imageRatios.map(item => item.trim()).filter(Boolean))];
+      if (sizes.length) value.imageSizes = sizes;
+      else delete value.imageSizes;
+      if (ratios.length) value.imageRatios = ratios;
+      else delete value.imageRatios;
+    }
+    if (value.type === "audio") {
+      const voices = draft.value.voices.map(item => ({ title: item.title.trim(), voice: item.voice.trim() }))
+        .filter(item => item.title || item.voice);
+      if (voices.some(item => !item.title || !item.voice)) throw new Error("请同时填写音色显示名称和接口音色值");
+      if (voices.length) value.voices = voices;
+      else delete value.voices;
     }
     emit("confirmed", value);
     visible.value = false;
@@ -342,6 +397,19 @@ function confirmModel() {
           gap: 8px;
           .el-input-number { flex: 0 0 64px; width: 64px; }
         }
+      }
+    }
+    .el-input-tag { width: 100%; }
+    .optionHint { margin: 4px 0 0; color: var(--el-text-color-regular); font-size: 12px; line-height: 1.5; }
+    .voiceEditor {
+      width: 100%;
+      display: grid;
+      gap: 8px;
+      .voiceRow {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
       }
     }
 

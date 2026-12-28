@@ -42,7 +42,7 @@
         <el-link :href="selectedSource.homepage" target="_blank" rel="noopener noreferrer" :underline="false" type="primary">来源网站<icon-external-link :size="12" aria-hidden="true" /></el-link>
       </div>
       <p class="description">{{ ready ? '已检测到可用版本，无需重复安装。' : '下载后自动完成安装，无需手动解压或配置。' }}</p>
-      <el-alert v-if="status && !status.supported" :title="isLocalMobile ? '移动端暂不提供 FFmpeg 下载，未配置 FFmpeg 时无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" :closable="false" showIcon />
+    <el-alert v-if="status && !status.supported && !ready" :title="isLocalMobile ? '未检测到内置或系统安装的 FFmpeg，无法执行依赖它的音视频处理。' : '当前平台暂不提供下载，请在高级设置中使用系统安装版。'" type="warning" :closable="false" showIcon />
       <el-alert v-if="config.mode === 'system'" title="当前仅使用系统安装版。如需使用下载的版本，请在高级设置中切换运行方式。" type="info" :closable="false" showIcon />
       <div v-if="download.phase !== 'idle'" class="downloadProgress" aria-live="polite">
         <div class="progressHeader">
@@ -78,7 +78,7 @@
           <div v-for="name in toolNames" :key="name" class="toolInfo">
             <strong>{{ name }}</strong>
             <el-tag :type="status.tools[name].version ? 'success' : 'info'"  effect="plain">
-              {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : '系统安装版') : '不可用' }}
+          {{ status.tools[name].version ? (status.tools[name].origin === 'download' ? '下载版' : status.tools[name].origin === 'bundled' ? '应用内置' : '系统安装版') : '不可用' }}
             </el-tag>
             <p v-if="status.tools[name].version" class="description">{{ status.tools[name].version }}</p>
             <code v-if="status.tools[name].path" class="toolPath">{{ status.tools[name].path }}</code>
@@ -101,7 +101,7 @@ import { IconDownload, IconRefresh } from "@tabler/icons-vue";
 import { saveSettings, settings } from "@/stores/settings";
 
 type FfmpegConfig = { mode: "auto" | "download" | "system"; source: string };
-type ToolStatus = { path: string | null; version: string | null; error: string | null; origin: "download" | "system" | null };
+type ToolStatus = { path: string | null; version: string | null; error: string | null; origin: "download" | "system" | "bundled" | null };
 type FfmpegStatus = {
   platform: string; arch: string; target: string; supported: boolean; directory: string; version: string;
   sources: { id: FfmpegConfig["source"]; label: string; description: string; available: boolean; homepage: string }[];

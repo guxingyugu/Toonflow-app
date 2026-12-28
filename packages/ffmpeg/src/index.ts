@@ -43,10 +43,13 @@ function executableName(name: string) {
 
 export async function getToolStatus(directory: string, mode: FfmpegMode, formatError = (error: unknown) => error instanceof Error ? error.message : String(error)) {
   const entries = await Promise.all(toolNames.map(async (name) => {
+    // 应用内置工具（如 Android APK 的 libffmpeg.so / libffprobe.so）通过宿主环境变量指定，始终优先于下载版和系统 PATH。
+    const configured = process.env[name === "ffmpeg" ? "TOONFLOW_FFMPEG_PATH" : "TOONFLOW_FFPROBE_PATH"]?.trim();
+    const bundled = configured && await file(configured).exists() ? configured : null;
     const downloaded = join(directory, executableName(name));
-    const hasDownload = mode !== "system" && await file(downloaded).exists();
-    const path = hasDownload ? downloaded : mode === "download" ? null : Bun.which(executableName(name));
-    const origin = path ? hasDownload ? "download" as const : "system" as const : null;
+    const hasDownload = !bundled && mode !== "system" && await file(downloaded).exists();
+    const path = bundled ?? (hasDownload ? downloaded : mode === "download" ? null : Bun.which(executableName(name)));
+    const origin = bundled ? "bundled" as const : path ? hasDownload ? "download" as const : "system" as const : null;
     try {
       return [name, { path, origin, version: path ? await readVersionInWorker(path, name) : null, error: path ? null : "未找到可用程序" }] as const;
     } catch (error) {

@@ -80,11 +80,13 @@ export async function getStatus() {
   const mode: FfmpegMode = value.mode === "download" || value.mode === "system" ? value.mode : "auto";
   const source = downloadSources.find(item => item.id === value.source)?.id ?? "npmmirror";
   const tools = await getToolStatus(directory, mode, translateError);
+  const mobile = getRuntimePlatform().mobile;
   return {
     platform: getRuntimePlatform().os,
     arch: process.arch,
     target,
-    supported: Boolean(build),
+    // 移动端使用 APK 内置工具，不提供也不应尝试下载桌面平台二进制。
+    supported: Boolean(build) && !mobile,
     directory,
     version: build?.version ?? "",
     sources: downloadSources.map(({ id, label, description, available, homepage }) => ({ id, label: translateMessage(label), description: translateMessage(description), available, homepage })),
@@ -96,6 +98,7 @@ export async function getStatus() {
 }
 
 export function startDownload(source: SourceId) {
+  if (getRuntimePlatform().mobile) throw Object.assign(new Error("移动端使用应用内置 FFmpeg，不支持下载安装"), { status: 400 });
   if (controller) throw Object.assign(new Error("正在下载，请等待完成或取消后再试"), { status: 409 });
   if (!downloadSources.some(item => item.id === source && item.available)) throw Object.assign(new Error("此下载源暂不可用，请选择其他下载源"), { status: 400 });
   if (!build) throw Object.assign(new Error(t`暂不支持自动下载 ${target} 版本`), { status: 400 });

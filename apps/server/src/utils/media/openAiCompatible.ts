@@ -1,0 +1,427 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import type { Provider, ProviderTaskData, ProviderTools } from "@toonflow/providers";
+import conf from "@/utils/conf";
+import { getProviderBaseUrl, providerSchema } from "@/utils/ai/provider";
+import { createMediaProviderRuntime } from "@/utils/media/provider";
+
+// 用户不再维护供应商 TS 文件：连接地址、密钥和模型能力都保存在 customProviders 的结构化配置中。
+const storedProviderSchema = providerSchema.and(z.object({
+  id: z.string().min(1),
+  label: z.string(),
+  icon: z.string().optional(),
+  version: z.string().optional(),
+}));
+
+export type ConfiguredMediaProvider = z.infer<typeof storedProviderSchema>;
+
+function isMediaModel(model: { type?: string }): model is ConfiguredMediaProvider["models"][number] & { type: "image" | "video" | "audio" } {
+  return model.type === "image" || model.type === "video" || model.type === "audio";
+}
+
+function storedProviders(): ConfiguredMediaProvider[] {
+  const raw = conf.get("settings", {}).customProviders;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(item => {
+    const parsed = storedProviderSchema.safeParse(item);
+    return parsed.success && parsed.data.id.toLowerCase() !== "toonflow" ? [parsed.data] : [];
+  });
+}
+
+export function getOpenAiMediaProvider(id: string) {
+  return storedProviders().find(provider => provider.id === id && provider.models.some(isMediaModel));
+}
+
+export function listOpenAiMediaProviders() {
+  return storedProviders().filter(provider => provider.models.some(isMediaModel)).map(provider => ({
+    id: provider.id,
+    label: provider.label,
+    icon: provider.icon,
+    models: provider.models.filter(isMediaModel),
+    supportsPrice: false,
+  }));
+}
+
+type OpenAiContext = {
+  tool: ProviderTools;
+  signal?: AbortSignal;
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+};
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function unwrap(value: unknown) {
+  const payload = record(value);
+  const data = record(payload.data);
+  const task = record(payload.task);
+  return { ...payload, ...(Object.keys(data).length ? data : Object.keys(task).length ? task : {}) };
+}
+
+function textField(payload: Record<string, unknown>, names: string[]) {
+  for (const name of names) {
+    const value = payload[name];
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return "";
+}
+
+function errorDetail(payload: Record<string, unknown>) {
+  const error = payload.error;
+  if (typeof error === "string") return error;
+  const nested = record(error).message;
+  if (typeof nested === "string") return nested;
+  return textField(payload, ["message", "fail_reason", "failReason", "detail", "msg"]);
+}
+
+async function responseError(response: Response) {
+  const raw = await response.text().catch(() => "");
+  let message = raw.slice(0, 2000);
+  if (raw) {
+    try {
+      const data = record(JSON.parse(raw));
+      const detail = errorDetail(data);
+      if (detail) message = detail;
+    } catch {
+      // 非 JSON 错误正文沿用截断后的原文。
+    }
+  }
+  return Object.assign(new Error(`模型接口请求失败（HTTP ${response.status}）${message ? `：${message}` : ""}`), { status: response.status });
+}
+
+function buildHeaders(provider: ConfiguredMediaProvider, json = false) {
+  const result: Record<string, string> = { ...(provider.headers ?? {}) };
+  const has = (name: string) => Object.keys(result).some(key => key.toLowerCase() === name);
+  if (!has("authorization") && provider.apiKey) result.Authorization = `Bearer ${provider.apiKey}`;
+  if (json && !has("content-type")) result["Content-Type"] = "application/json";
+  if (!has("accept")) result.Accept = "application/json";
+  return result;
+}
+
+function baseUrl(provider: ConfiguredMediaProvider) {
+  return getProviderBaseUrl(provider.apiUrl, "openai-completions");
+}
+
+function modelOf(provider: ConfiguredMediaProvider, id: string) {
+  return provider.models.find(model => model.id === id);
+}
+
+async function readJson(response: Response) {
+  return record(await response.json());
+}
+
+function modelMime(format: string | undefined, fallback: string) {
+  const value = (format ?? "").trim().toLowerCase();
+  if (!value) return fallback;
+  if (["jpg", "jpeg"].includes(value)) return "image/jpeg";
+  if (value === "png") return "image/png";
+  if (value === "webp") return "image/webp";
+  return `image/${value}`;
+}
+
+function audioMime(format: string | undefined, header: string | null) {
+  const fromHeader = header?.split(";")[0].trim().toLowerCase();
+  if (fromHeader?.startsWith("audio/")) return fromHeader;
+  const value = (format ?? "mp3").trim().toLowerCase();
+  const known: Record<string, string> = {
+    mp3: "audio/mpeg", wav: "audio/wav", pcm: "audio/pcm", flac: "audio/flac",
+    opus: "audio/opus", ogg: "audio/ogg", aac: "audio/aac", m4a: "audio/mp4",
+  };
+  return known[value] ?? "audio/mpeg";
+}
+
+function referenceName(input: MediaInput, fallback: string) {
+  const fromName = typeof input.name === "string" ? input.name.split(/[\\/]/).pop() : "";
+  if (fromName) return fromName;
+  const extension = ((input.mimeType ?? "").split("/")[1] ?? "").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "") || "bin";
+  return `${fallback}.${extension}`;
+}
+
+async function mediaBlob(input: MediaInput, fetcher: ProviderTools["fetch"]) {
+  if (input.type === "base64") {
+    const data = input.data.replace(/^data:[^;]+;base64,/, "");
+    return new Blob([Buffer.from(data, "base64")], { type: input.mimeType || "application/octet-stream" });
+  }
+  if (input.type === "binary") {
+    const bytes = new Uint8Array(input.data.byteLength);
+    bytes.set(input.data);
+    return new Blob([bytes.buffer], { type: input.mimeType || "application/octet-stream" });
+  }
+  const response = await fetcher(input.url);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`读取参考素材失败（HTTP ${response.status}）`);
+  }
+  return new Blob([await response.arrayBuffer()], { type: input.mimeType || response.headers.get("content-type") || "application/octet-stream" });
+}
+
+async function mediaDataUrl(input: MediaInput) {
+  if (input.type === "url") return input.url;
+  if (input.type === "base64") return input.data.startsWith("data:") ? input.data : `data:${input.mimeType ?? "application/octet-stream"};base64,${input.data}`;
+  return `data:${input.mimeType ?? "application/octet-stream"};base64,${Buffer.from(input.data).toString("base64")}`;
+}
+
+function wait(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const abortError = () => signal?.reason ?? new DOMException("已取消", "AbortError");
+    if (signal?.aborted) return reject(abortError());
+    const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+    const abort = () => { cleanup(); reject(abortError()); };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function imageAsset(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, item: Record<string, unknown>, format: string | undefined): Promise<MediaAsset> {
+  const mimeType = modelMime(format, "image/png");
+  if (typeof item.b64_json === "string" && item.b64_json) return { type: "base64", data: item.b64_json, mimeType, mediaType: "image" };
+  if (typeof item.url === "string" && item.url) {
+    let target: URL;
+    try { target = new URL(item.url, `${base}/`); }
+    catch { throw new Error("图片接口返回了无效的地址"); }
+    if (!["http:", "https:"].includes(target.protocol)) throw new Error("图片接口返回了无效的地址");
+    const response = await context.tool.fetch(target.href, { headers: target.origin === new URL(base).origin ? buildHeaders(provider) : undefined });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { type: "url", url: target.href, mediaType: "image" };
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成图片不能超过 100 MB");
+    const type = response.headers.get("content-type")?.split(";")[0].trim();
+    return { type: "binary", data: bytes, mimeType: type?.startsWith("image/") ? type : mimeType, mediaType: "image" };
+  }
+  throw new Error("图片接口返回了无法识别的结果");
+}
+
+function ratioOf(value: string | undefined) {
+  const match = /^([1-9]\d{0,3}):([1-9]\d{0,3})$/.exec(value ?? "");
+  return match ? Number(match[1]) / Number(match[2]) : 16 / 9;
+}
+
+function imageSizeOf(request: ImageRequest, model: ConfiguredMediaProvider["models"][number]) {
+  const size = request.size?.trim();
+  if (!size) return undefined;
+  if (/^\d+x\d+$/i.test(size)) return size.toLowerCase();
+  const ratio = ratioOf(request.ratio);
+  const tier = /^(\d+(?:\.\d+)?)K$/i.exec(size);
+  // 未填写尺寸能力时，按所选比例映射 OpenAI 图片接口的常用输出尺寸。
+  if (!tier || !model.imageSizes?.length) {
+    if (Math.abs(ratio - 1) < 0.2) return "1024x1024";
+    return ratio > 1 ? "1536x1024" : "1024x1536";
+  }
+  const shortSide = Math.round(Number(tier[1]) * 1024);
+  const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
+  return ratio >= 1 ? `${even(shortSide * ratio)}x${shortSide}` : `${shortSide}x${even(shortSide / ratio)}`;
+}
+
+async function generateImage(context: OpenAiContext, provider: ConfiguredMediaProvider, request: ImageRequest): Promise<MediaAsset[]> {
+  const base = baseUrl(provider);
+  const model = modelOf(provider, request.model);
+  if (!model) throw new Error("所选媒体模型不存在，请重新选择");
+  const images = request.images ?? [];
+  let response: Response;
+  if (images.length) {
+    const form = new FormData();
+    form.set("model", request.model);
+    form.set("prompt", request.prompt);
+    const size = imageSizeOf(request, model);
+    if (request.n != null) form.set("n", String(request.n));
+    if (size) form.set("size", size);
+    if (request.quality) form.set("quality", request.quality);
+    if (request.outputFormat) form.set("output_format", request.outputFormat);
+    for (const [index, image] of images.entries()) {
+      const blob = await mediaBlob(image, context.tool.fetch);
+      const name = referenceName(image, `reference${index + 1}`);
+      // ACT: 单图沿用 image 字段兼容 dall-e 兼容服务，多图用 image[] 兼容 OpenAI 图片编辑接口。
+      if (images.length === 1) form.append("image", blob, name);
+      else form.append("image[]", blob, name);
+    }
+    response = await context.tool.fetch(`${base}/images/edits`, { method: "POST", headers: buildHeaders(provider), body: form });
+  } else {
+    const body: Record<string, unknown> = { model: request.model, prompt: request.prompt };
+    const size = imageSizeOf(request, model);
+    if (request.n != null) body.n = request.n;
+    if (size) body.size = size;
+    if (request.quality) body.quality = request.quality;
+    if (request.outputFormat) body.output_format = request.outputFormat;
+    response = await context.tool.fetch(`${base}/images/generations`, {
+      method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(body),
+    });
+  }
+  if (!response.ok) throw await responseError(response);
+  const payload = await readJson(response);
+  const data = Array.isArray(payload.data) ? payload.data : [];
+  if (!data.length) throw new Error("图片接口未返回图片");
+  const assets: MediaAsset[] = [];
+  for (const item of data) assets.push(await imageAsset(context, provider, base, record(item), request.outputFormat));
+  return assets;
+}
+
+async function generateAudio(context: OpenAiContext, provider: ConfiguredMediaProvider, request: AudioRequest): Promise<MediaAsset[]> {
+  const model = modelOf(provider, request.model);
+  if (!model) throw new Error("所选媒体模型不存在，请重新选择");
+  const input = (request.text ?? request.prompt ?? "").trim();
+  if (!input) throw new Error("请输入音频文本");
+  const voice = request.voice?.trim() || model.voices?.[0]?.voice?.trim();
+  if (!voice) throw new Error("请选择音色，并在模型配置中填写可用音色");
+  const format = request.format?.trim() || "mp3";
+  const body: Record<string, unknown> = { model: request.model, input, voice, response_format: format };
+  if (request.speed != null) body.speed = request.speed;
+  const response = await context.tool.fetch(`${baseUrl(provider)}/audio/speech`, {
+    method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await responseError(response);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.byteLength) throw new Error("音频接口未返回音频");
+  if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成音频不能超过 100 MB");
+  return [{
+    type: "binary", data: bytes, mediaType: "audio",
+    mimeType: audioMime(format, response.headers.get("content-type")),
+  }];
+}
+
+function videoSize(request: VideoRequest) {
+  const resolution = request.resolution?.trim();
+  if (resolution && /^\d+x\d+$/i.test(resolution)) return resolution.toLowerCase();
+  const match = /^(\d+)[pP]$/.exec(resolution ?? "");
+  if (!match) return undefined;
+  const shortSide = Number(match[1]);
+  const ratio = ratioOf(request.ratio);
+  const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
+  return ratio >= 1 ? `${even(shortSide * ratio)}x${shortSide}` : `${shortSide}x${even(shortSide / ratio)}`;
+}
+
+async function downloadVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, jobId: string, payload: Record<string, unknown>): Promise<MediaAsset[]> {
+  let response: Response | undefined;
+  try {
+    response = await context.tool.fetch(`${base}/videos/${encodeURIComponent(jobId)}/content`, { headers: buildHeaders(provider) });
+  } catch (error) {
+    if (context.signal?.aborted) throw error;
+  }
+  if (!response?.ok) {
+    await response?.body?.cancel();
+    const url = textField(payload, ["url", "video_url", "output_url", "download_url"]);
+    if (!url) {
+      if (response) throw await responseError(response);
+      throw new Error("视频文件下载失败");
+    }
+    let target: URL;
+    try { target = new URL(url, `${base}/`); }
+    catch { throw new Error("视频接口返回了无效的地址"); }
+    if (!["http:", "https:"].includes(target.protocol)) throw new Error("视频接口返回了无效的地址");
+    response = await context.tool.fetch(target.href, { headers: target.origin === new URL(base).origin ? buildHeaders(provider) : undefined });
+    if (!response.ok) throw await responseError(response);
+  }
+  const length = Number(response.headers.get("content-length"));
+  if (Number.isFinite(length) && length > 100 * 1024 * 1024) throw new Error("生成视频不能超过 100 MB");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.byteLength) throw new Error("视频文件为空");
+  if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成视频不能超过 100 MB");
+  const type = response.headers.get("content-type")?.split(";")[0].trim();
+  return [{ type: "binary", data: bytes, mediaType: "video", mimeType: type?.startsWith("video/") ? type : "video/mp4" }];
+}
+
+async function waitForVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, jobId: string): Promise<MediaAsset[]> {
+  const base = baseUrl(provider);
+  for (;;) {
+    context.signal?.throwIfAborted();
+    const response = await context.tool.fetch(`${base}/videos/${encodeURIComponent(jobId)}`, { headers: buildHeaders(provider) });
+    if (!response.ok) throw await responseError(response);
+    const payload = unwrap(await response.json());
+    const status = textField(payload, ["status", "state"]).toLowerCase();
+    if (["completed", "complete", "succeeded", "success", "done"].includes(status)) return downloadVideo(context, provider, base, jobId, payload);
+    if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+      const detail = errorDetail(payload);
+      throw new Error(`视频生成失败${detail ? `：${detail}` : ""}`);
+    }
+    if (!status && textField(payload, ["url", "video_url", "output_url", "download_url"])) return downloadVideo(context, provider, base, jobId, payload);
+    if (!status) throw new Error("视频接口未返回任务状态");
+    await wait(3000, context.signal);
+  }
+}
+
+async function generateVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, request: VideoRequest): Promise<MediaAsset[]> {
+  const model = modelOf(provider, request.model);
+  if (!model) throw new Error("所选媒体模型不存在，请重新选择");
+  const images = request.images ?? [];
+  if (request.lastFrame || request.videos?.length || request.audios?.length || images.length > 1 || (request.firstFrame && images.length)) {
+    throw new Error("当前 OpenAI 兼容视频接口只支持文生视频或单张参考图");
+  }
+  const reference = request.firstFrame ?? images[0];
+  const fields: Record<string, string> = { model: request.model, prompt: request.prompt };
+  if (request.duration != null) fields.seconds = String(request.duration);
+  const size = videoSize(request);
+  if (size) fields.size = size;
+  const base = baseUrl(provider);
+  let response: Response;
+  if (provider.videoApi === "newapi") {
+    const form = new FormData();
+    form.set("model", request.model);
+    form.set("prompt", request.prompt);
+    if (request.duration != null) form.set("duration", String(request.duration));
+    if (size) {
+      const [width, height] = size.split("x");
+      if (width && height) {
+        form.set("width", width);
+        form.set("height", height);
+      }
+    }
+    if (reference) form.set("image", await mediaDataUrl(reference));
+    response = await context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
+  } else if (reference) {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    const blob = await mediaBlob(reference, context.tool.fetch);
+    form.append("input_reference", blob, referenceName(reference, "reference"));
+    response = await context.tool.fetch(`${base}/videos`, { method: "POST", headers: buildHeaders(provider), body: form });
+  } else {
+    response = await context.tool.fetch(`${base}/videos`, {
+      method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(fields),
+    });
+  }
+  if (!response.ok) throw await responseError(response);
+  const payload = unwrap(await response.json());
+  const jobId = textField(payload, ["id", "task_id", "taskId"]);
+  if (!jobId) throw new Error("视频接口未返回任务 ID");
+  await context.saveTaskData?.({ jobId });
+  const status = textField(payload, ["status", "state"]).toLowerCase();
+  if (["completed", "complete", "succeeded", "success", "done"].includes(status)) return downloadVideo(context, provider, base, jobId, payload);
+  if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+    const detail = errorDetail(payload);
+    throw new Error(`视频生成失败${detail ? `：${detail}` : ""}`);
+  }
+  return waitForVideo(context, provider, jobId);
+}
+
+export function createOpenAiMediaProvider(provider: ConfiguredMediaProvider, options: { signal?: AbortSignal; saveTaskData?: (data: ProviderTaskData) => Promise<void> } = {}) {
+  const mediaModels = provider.models.filter(isMediaModel);
+  const definition: Provider = {
+    id: provider.id,
+    label: provider.label,
+    icon: provider.icon,
+    rules: [],
+    models: mediaModels as Provider["models"],
+    generateImage: async function(this: OpenAiContext, request: ImageRequest) { return generateImage(this, provider, request); },
+    generateVideo: async function(this: OpenAiContext, request: VideoRequest) { return generateVideo(this, provider, request); },
+    generateAudio: async function(this: OpenAiContext, request: AudioRequest) { return generateAudio(this, provider, request); },
+    resumeTask: async function(this: OpenAiContext, data: ProviderTaskData) {
+      const jobId = typeof data.jobId === "string" ? data.jobId : "";
+      if (!jobId) throw new Error("视频任务缺少任务 ID");
+      return waitForVideo(this, provider, jobId);
+    },
+  };
+  return createMediaProviderRuntime(definition, {
+    config: { ...provider },
+    signal: options.signal,
+    saveTaskData: options.saveTaskData,
+    sourceRevision: createHash("sha256").update(JSON.stringify(provider)).digest("hex"),
+    terminal: async () => {
+      throw Object.assign(new Error("OpenAI 兼容供应商不支持本机命令"), { status: 403 });
+    },
+  });
+}

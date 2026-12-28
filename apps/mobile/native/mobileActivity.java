@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -79,6 +80,7 @@ public class mobileActivity extends Activity {
   private final Object processLock = new Object();
   private volatile boolean stopping;
   private volatile Uri localOrigin;
+  private boolean isTablet;
   private Process bunProcess;
   private FrameLayout root;
   private WebView webView;
@@ -112,6 +114,9 @@ public class mobileActivity extends Activity {
   @Override
   public void onCreate(Bundle state) {
     super.onCreate(state);
+    isTablet = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+    // 手机保持原版横屏体验；平板跟随系统旋转设置，便于横竖屏和分屏使用。
+    if (isTablet) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
     uploadDirectory = new File(getCacheDir(), "browserUploads/" + UUID.randomUUID());
     if (Build.VERSION.SDK_INT >= 28) {
       WindowManager.LayoutParams attributes = getWindow().getAttributes();
@@ -373,7 +378,9 @@ public class mobileActivity extends Activity {
     browserStage = "systemProbe";
     mainHandler.removeCallbacks(browserTimeout);
     mainHandler.postDelayed(browserTimeout, 30000);
-    loadBrowserUrl(localOrigin.buildUpon().appendQueryParameter("probe", "1").build().toString());
+    Uri probeUrl = localOrigin.buildUpon().appendQueryParameter("probe", "1");
+    if (isTablet) probeUrl.appendQueryParameter("tablet", "1");
+    loadBrowserUrl(probeUrl.build().toString());
   }
 
   private void pageFinished(String url) {
@@ -428,7 +435,7 @@ public class mobileActivity extends Activity {
     browserStage = "page";
     Log.i("ToonflowMobile", (gecko ? "GeckoView" : "System WebView") + " capability check passed: " + result.getString("userAgent"));
     mainHandler.postDelayed(browserTimeout, 30000);
-    loadBrowserUrl("http://127.0.0.1:" + localOrigin.getPort() + "/?mobile=1" + (gecko ? "&engine=gecko" : ""));
+    loadBrowserUrl("http://127.0.0.1:" + localOrigin.getPort() + "/?mobile=1" + (isTablet ? "&tablet=1" : "") + (gecko ? "&engine=gecko" : ""));
   }
 
   private void showProgress(String message) {
@@ -668,6 +675,11 @@ public class mobileActivity extends Activity {
       builder.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
       builder.environment().put("HOME", getFilesDir().getAbsolutePath());
       builder.environment().put("SHELL", "/system/bin/sh");
+      // 随 APK 内置的 FFmpeg/FFprobe 位于原生库目录，可直接执行；未打包时保持原有的“未配置”状态。
+      File bundledFfmpeg = new File(nativeDirectory, "libffmpeg.so");
+      File bundledFfprobe = new File(nativeDirectory, "libffprobe.so");
+      if (bundledFfmpeg.canExecute()) builder.environment().put("TOONFLOW_FFMPEG_PATH", bundledFfmpeg.getAbsolutePath());
+      if (bundledFfprobe.canExecute()) builder.environment().put("TOONFLOW_FFPROBE_PATH", bundledFfprobe.getAbsolutePath());
       String oldPath = builder.environment().get("PATH");
       builder.environment().put("PATH", nativeDirectory + ":" + (oldPath == null ? "/system/bin" : oldPath));
       Process process;

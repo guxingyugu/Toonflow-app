@@ -14,7 +14,7 @@
     <el-alert v-if="!provider" class="thirdPartyNotice" title="各平台独立计费：添加后使用该平台的 API Key，在该平台充值的余额用于该平台的模型；Toonflow 官方模型使用 Toonflow 账号余额。" type="info" :closable="false" showIcon />
     <el-tabs v-if="!provider" v-model="addMode" class="providerTabs">
       <el-tab-pane label="内置供应商" name="builtin" :disabled="busy" />
-      <el-tab-pane label="自定义供应商" name="custom" :disabled="busy" />
+      <el-tab-pane label="OpenAI 兼容 / 自定义" name="custom" :disabled="busy" />
     </el-tabs>
     <div class="providerLayout" :class="{ providerEditing: !!provider || addMode === 'custom' }">
       <aside v-if="!provider && addMode === 'builtin'" class="providerSidebar" aria-label="选择厂商">
@@ -52,13 +52,26 @@
         <section v-else class="providerContent">
           <el-form ref="providerForm" :model="form" :rules="rules" labelPosition="top" :disabled="saving" class="customProviderForm">
             <h4 class="sectionTitle">连接配置</h4>
+            <el-text class="connectionHint" type="info" size="small">支持 OpenAI 官方、OpenAI 兼容中转站，以及 Ollama、LM Studio、vLLM 等本地服务。连接一次即可同时配置文本、图片、视频、音频模型，无需编写 TS 供应商文件。</el-text>
             <div class="formGrid">
               <el-form-item label="Provider ID" prop="id"><el-input v-model="form.id" placeholder="例如 myProvider" /></el-form-item>
               <el-form-item label="显示名称" prop="label"><el-input v-model="form.label" placeholder="供应商的显示名称" /></el-form-item>
-              <el-form-item v-if="form.protocol !== 'cli'" label="API 地址" prop="apiUrl" required><el-input v-model="form.apiUrl" dir="ltr" placeholder="https://api.example.com/v1" /></el-form-item>
+              <el-form-item v-if="form.protocol !== 'cli'" label="API 地址" prop="apiUrl" required class="apiUrlField">
+                <el-input v-model="form.apiUrl" dir="ltr" placeholder="https://api.example.com/v1（中转站填其 OpenAI 兼容基础地址）" />
+                <div class="apiPresets" aria-label="常用 API 地址预设">
+                  <el-button v-for="preset in providerPresets" :key="preset.label" size="small" round @click="form.apiUrl = preset.apiUrl">{{ preset.label }}</el-button>
+                </div>
+                <el-text class="localHint" type="info" size="small">本地服务地址通常以 /v1 结尾。在平板上使用电脑的 Ollama / LM Studio / vLLM 时，请把 127.0.0.1 换成电脑的局域网 IP（例如 http://192.168.1.10:11434/v1）。</el-text>
+              </el-form-item>
               <el-form-item label="API 协议" prop="protocol" required>
                 <el-select v-model="form.protocol" aria-label="API 协议">
-                  <el-option v-for="protocol in protocols" :key="protocol" :label="protocol" :value="protocol" />
+                  <el-option v-for="protocol in protocols" :key="protocol" :label="protocolLabel(protocol)" :value="protocol" />
+                </el-select>
+              </el-form-item>
+              <el-form-item v-if="form.protocol !== 'cli'" label="视频接口风格">
+                <el-select v-model="form.videoApi" aria-label="视频接口风格">
+                  <el-option label="OpenAI Videos（官方标准）" value="openai" />
+                  <el-option label="NewAPI / One API（/v1/videos 兼容）" value="newapi" />
                 </el-select>
               </el-form-item>
               <el-form-item v-if="form.protocol === 'cli'" label="命令行工具" prop="cli" required>
@@ -89,20 +102,34 @@
                 <div class="modelRow">
                   <el-input v-model="item.id" placeholder="模型 ID" aria-label="模型 ID" />
                   <el-input v-model="item.label" placeholder="显示名称" aria-label="模型显示名称" />
-                  <el-button
-                    text
-                    :icon="expandedModels.has(item.key) ? IconChevronUp : IconChevronDown"
-                    :aria-expanded="expandedModels.has(item.key)"
-                    aria-label="展开模型设置"
-                    @click="expandedModels.has(item.key) ? expandedModels.delete(item.key) : expandedModels.add(item.key)" />
-                  <el-button
-                    text
-                    type="danger"
-                    :icon="IconTrash"
-                    aria-label="删除模型"
-                    @click="models = models.filter((model) => model.key !== item.key)" />
+                  <div class="modelRowActions">
+                    <el-button
+                      v-if="isTextModel(item)"
+                      text
+                      :icon="expandedModels.has(item.key) ? IconChevronUp : IconChevronDown"
+                      :aria-expanded="expandedModels.has(item.key)"
+                      aria-label="展开模型设置"
+                      @click="expandedModels.has(item.key) ? expandedModels.delete(item.key) : expandedModels.add(item.key)" />
+                    <el-button
+                      v-if="form.protocol !== 'cli'"
+                      text
+                      :icon="IconPencil"
+                      aria-label="编辑模型类型与能力"
+                      title="编辑模型类型与能力"
+                      @click="editModelCapabilities(item)" />
+                    <el-button
+                      text
+                      type="danger"
+                      :icon="IconTrash"
+                      aria-label="删除模型"
+                      @click="models = models.filter((model) => model.key !== item.key)" />
+                  </div>
                 </div>
-                <div v-if="expandedModels.has(item.key)" class="modelSettings">
+                <div v-if="isMediaModel(item)" class="mediaModelMeta">
+                  <el-tag size="small" type="info" effect="plain">{{ mediaTypeLabel(item) }}</el-tag>
+                  <el-text type="info" size="small">{{ mediaSummary(item) }}</el-text>
+                </div>
+                <div v-if="isTextModel(item) && expandedModels.has(item.key)" class="modelSettings">
                   <div class="formGrid tokenSettings">
                     <el-form-item label="上下文窗口">
                       <el-input-number
@@ -162,7 +189,10 @@
                 </div>
               </div>
             </div>
-            <el-button class="manualAdd" :icon="IconPlus" @click="addManualModel">手动添加模型</el-button>
+            <div class="manualActions">
+              <el-button class="manualAdd" :icon="IconPlus" @click="addManualModel">手动添加文本模型</el-button>
+              <el-button v-if="form.protocol !== 'cli'" class="manualAdd" :icon="IconPlus" @click="addMediaModel">添加图片 / 视频 / 音频模型</el-button>
+            </div>
             <el-text v-if="form.protocol === 'cli' && cliHint" tag="p" type="info" size="small" class="cliHint">{{ cliHint }}</el-text>
             <el-alert v-if="formError" ref="errorAlert" :title="formError" type="error" :closable="false" showIcon />
           </el-form>
@@ -199,10 +229,11 @@
       <el-button type="primary" :disabled="!selectedIds.size" @click="addSelectedModels">添加勾选的模型（{{ selectedIds.size }}）</el-button>
     </template>
   </el-dialog>
+  <component :is="mediaModelEditor" v-model="mediaEditorVisible" :model="editingMediaModel" :models="mediaEditorModels" @confirmed="confirmMediaModel" />
 </template>
 
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, reactive, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, defineAsyncComponent, h, onBeforeUnmount, reactive, ref, shallowRef, watch, type Component, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { t } from "@toonflow/i18n/vue";
 import { ElCheckbox, type FormInstance, type FormRules, type Column } from "element-plus";
@@ -210,6 +241,7 @@ import {
   IconPlus,
   IconDownload,
   IconTrash,
+  IconPencil,
   IconChevronDown,
   IconChevronUp,
   IconSearch,
@@ -218,10 +250,11 @@ import { saveSettings, type CustomProvider, type CustomProviderModel } from "@/s
 import { useBuiltinProviders, type BuiltinLanguageProvider } from "@/lib/builtinProviders";
 import { modelIcon } from "@toonflow/model-icons";
 import { thinkingLevels, type ThinkingLevel, type ReasoningEfforts } from "@toonflow/contracts/modelReasoning";
+import type { MediaProviderModel } from "@toonflow/provider-web/types";
 import addProviderDialog from "./addProviderDialog.vue";
 import "@toonflow/provider-web/providerDialog.scss";
 
-const props = defineProps<{ provider?: CustomProvider }>();
+const props = defineProps<{ provider?: CustomProvider; initialMode?: "builtin" | "custom" }>();
 const visible = defineModel<boolean>({ default: false });
 const addMode = ref<"builtin" | "custom">("builtin");
 const { vendors, selectedProvider, activeProvider, listLoading, sourceLoading, listError, sourceError, listRefresh, sourceRefresh } = useBuiltinProviders<BuiltinLanguageProvider>(
@@ -232,15 +265,26 @@ const builtinSaving = ref(false);
 const builtinFetching = ref(false);
 const busy = computed(() => saving.value || fetching.value || builtinSaving.value || builtinFetching.value);
 const providerForm = ref<FormInstance>();
-const form = reactive({ id: "", label: "", apiUrl: "", protocol: "openai-completions", cli: "", apiKey: "", headers: [] as { key: string; name: string; value: string }[] });
+const form = reactive({ id: "", label: "", apiUrl: "", protocol: "openai-completions", videoApi: "openai" as "openai" | "newapi", cli: "", apiKey: "", headers: [] as { key: string; name: string; value: string }[] });
 const models = ref<(CustomProviderModel & { key: string })[]>([]);
 const expandedModels = ref(new Set<string>());
+const mediaModelEditor = shallowRef<Component>();
+const mediaEditorVisible = ref(false);
+const editingMediaKey = ref<string>();
+const editingMediaModel = ref<CustomProviderModel & { key?: string }>();
+const mediaEditorModels = computed(() => models.value as unknown as MediaProviderModel[]);
 const fetchedModels = shallowRef<CustomProviderModel[]>([]);
 const selectedIds = ref(new Set<string>());
 const modelSearch = ref("");
 const saving = ref(false);
 const thinkingLevelLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 const protocols = ["openai-completions", "openai-responses", "anthropic-messages", "cli"];
+const providerPresets = [
+  { label: "OpenAI 官方", apiUrl: "https://api.openai.com/v1" },
+  { label: "Ollama 本地", apiUrl: "http://127.0.0.1:11434/v1" },
+  { label: "LM Studio 本地", apiUrl: "http://127.0.0.1:1234/v1" },
+  { label: "vLLM 本地", apiUrl: "http://127.0.0.1:8000/v1" },
+];
 // 命令行工具由服务端已注册的适配器决定，名称与模型 ID 写法提示按当前语言返回。
 const cliAdapters = ref<{ id: string; label: string; modelHint: string }[]>([]);
 const cliHint = computed(() => cliAdapters.value.find(item => item.id === form.cli)?.modelHint ?? "");
@@ -305,13 +349,13 @@ const rules: FormRules = {
 
 watch(visible, (value) => {
   if (value) {
-    addMode.value = props.provider ? "custom" : "builtin";
+    addMode.value = props.provider ? "custom" : props.initialMode ?? "builtin";
     resetForm();
     if (props.provider) {
-      const { models: providerModels, id, label, apiUrl, protocol, cli, apiKey, headers } = props.provider;
-      Object.assign(form, { id, label, apiUrl, protocol, cli: cli ?? "", apiKey });
+      const { models: providerModels, id, label, apiUrl, protocol, videoApi, cli, apiKey, headers } = props.provider;
+      Object.assign(form, { id, label, apiUrl, protocol, videoApi: videoApi ?? "openai", cli: cli ?? "", apiKey });
       form.headers = Object.entries(headers ?? {}).map(([name, value]) => ({ key: crypto.randomUUID(), name, value }));
-      models.value = providerModels.map((item) => ({ ...item, key: crypto.randomUUID() }));
+      models.value = providerModels.map((item) => ({ ...item, type: item.type ?? "text", key: crypto.randomUUID() }));
     }
   }
 }, { immediate: true });
@@ -340,7 +384,10 @@ watch([() => form.id, () => form.apiUrl, () => form.protocol, () => form.cli, ()
 watch(() => form.headers, () => request?.abort(), { deep: true });
 
 function resetForm() {
-  Object.assign(form, { id: "", label: "", apiUrl: "", protocol: "openai-completions", cli: "", apiKey: "" });
+  mediaEditorVisible.value = false;
+  editingMediaKey.value = undefined;
+  editingMediaModel.value = undefined;
+  Object.assign(form, { id: "", label: "", apiUrl: "", protocol: "openai-completions", videoApi: "openai", cli: "", apiKey: "" });
   form.headers = [];
   models.value = [];
   expandedModels.value = new Set();
@@ -356,6 +403,42 @@ function submitProvider() {
 
 function addRequestHeader() {
   form.headers.push({ key: crypto.randomUUID(), name: "", value: "" });
+}
+
+function protocolLabel(protocol: string) {
+  if (protocol === "openai-completions") return "OpenAI Chat Completions（常用）";
+  if (protocol === "openai-responses") return "OpenAI Responses";
+  if (protocol === "anthropic-messages") return "Anthropic Messages";
+  if (protocol === "cli") return "命令行 CLI";
+  return protocol;
+}
+
+function isTextModel(model: CustomProviderModel) {
+  return (model.type ?? "text") === "text";
+}
+
+function isMediaModel(model: CustomProviderModel) {
+  return model.type === "image" || model.type === "video" || model.type === "audio";
+}
+
+function mediaTypeLabel(model: CustomProviderModel) {
+  if (model.type === "image") return "图片";
+  if (model.type === "video") return "视频";
+  if (model.type === "audio") return "音频";
+  return "文本";
+}
+
+function mediaSummary(model: CustomProviderModel) {
+  if (model.type === "image") {
+    const sizes = model.imageSizes?.length ? `尺寸：${model.imageSizes.join(" / ")}` : "";
+    return sizes || "在编辑中设置图片模式与尺寸";
+  }
+  if (model.type === "video") {
+    const durations = model.durationResolutionMap?.flatMap(row => row.duration) ?? [];
+    return durations.length ? `可用时长：${[...new Set(durations)].join(" / ")} 秒` : "在编辑中设置视频时长与分辨率";
+  }
+  if (model.type === "audio") return model.voices?.length ? `音色：${model.voices.length} 个` : "在编辑中填写可用音色";
+  return "";
 }
 
 function getProviderHeaders() {
@@ -417,7 +500,7 @@ function addSelectedModels() {
   const added = new Set(addedIds.value);
   for (const item of fetchedModels.value) {
     if (selectedIds.value.has(item.id) && !added.has(item.id)) {
-      models.value.push({ ...item, key: crypto.randomUUID() });
+      models.value.push({ ...item, type: item.type ?? "text", key: crypto.randomUUID() });
       added.add(item.id);
     }
   }
@@ -426,7 +509,34 @@ function addSelectedModels() {
 
 function addManualModel() {
   const key = crypto.randomUUID();
-  models.value.push({ key, id: "", label: "" });
+  models.value.push({ key, id: "", label: "", type: "text" });
+}
+
+function editModelCapabilities(item: CustomProviderModel & { key: string }) {
+  mediaModelEditor.value ??= defineAsyncComponent(() => import("@toonflow/provider-web/modelEditor"));
+  editingMediaKey.value = item.key;
+  editingMediaModel.value = item;
+  mediaEditorVisible.value = true;
+}
+
+function addMediaModel() {
+  mediaModelEditor.value ??= defineAsyncComponent(() => import("@toonflow/provider-web/modelEditor"));
+  editingMediaKey.value = undefined;
+  editingMediaModel.value = undefined;
+  mediaEditorVisible.value = true;
+}
+
+function confirmMediaModel(model: MediaProviderModel) {
+  const key = editingMediaKey.value ?? crypto.randomUUID();
+  const index = models.value.findIndex(item => item.key === editingMediaKey.value);
+  const next = { ...model, type: model.type ?? "text", key } as CustomProviderModel & { key: string };
+  if (index >= 0) models.value.splice(index, 1, next);
+  else {
+    if (next.type === "image" && !next.imageRatios?.length) next.imageRatios = ["1:1", "16:9", "9:16"];
+    if (next.type === "audio" && !next.voices?.length) next.voices = [{ title: "alloy", voice: "alloy" }];
+    models.value.push(next);
+  }
+  mediaEditorVisible.value = false;
 }
 
 function getReasoningMode(model: CustomProviderModel) {
@@ -473,13 +583,14 @@ async function addProvider() {
   }
   if (
     models.value.some((item) =>
-      [item.contextWindow, item.maxOutputTokens].some((value) => value != null && (!Number.isSafeInteger(value) || value < 1))
+      isTextModel(item) && [item.contextWindow, item.maxOutputTokens].some((value) => value != null && (!Number.isSafeInteger(value) || value < 1))
     )
   ) {
     formError.value = "token 限制必须为正整数或留空";
     return;
   }
   for (const item of models.value) {
+    if (!isTextModel(item)) continue;
     const efforts = item.reasoningEfforts;
     if (!efforts) continue;
     if (!Object.keys(efforts).some(level => level !== "off")) {
@@ -496,7 +607,7 @@ async function addProvider() {
     // cli 协议在本机启动命令行，不保存接口地址、密钥与请求头。
     const cli = form.protocol === "cli";
     // 手动添加的 cli 模型没有声明档位时，向命令行工具读取它支持的档位；读取失败不阻止保存，运行时按不支持推理强度处理。
-    const pending = cli ? models.value.filter(item => item.reasoningEfforts === undefined) : [];
+    const pending = cli ? models.value.filter(item => isTextModel(item) && item.reasoningEfforts === undefined) : [];
     if (pending.length) {
       try {
         const { data } = await axios.post("/api/providers/cliModels", { cli: form.cli, ids: pending.map(item => item.id.trim()) }, { timeout: 120000 });
@@ -513,6 +624,7 @@ async function addProvider() {
       headers: cli ? undefined : getProviderHeaders(),
       models: models.value.map(({ key, ...item }) => ({
         ...item,
+        type: item.type ?? "text",
         id: item.id.trim(),
         label: item.label.trim() || item.id.trim(),
         contextWindow: item.contextWindow ?? undefined,
@@ -522,6 +634,17 @@ async function addProvider() {
           : item.reasoningEfforts,
       })),
     };
+    if (updatedProvider.models.some(isMediaModel)) {
+      try {
+        const { data } = await axios.get<{ data?: { id?: string }[] }>("/api/providers/media/list");
+        if (Array.isArray(data.data) && data.data.some(item => item?.id === updatedProvider.id)) {
+          formError.value = "Provider ID 与已安装的 TS 媒体供应商重复，请换一个 ID";
+          return;
+        }
+      } catch {
+        // ACT: 冲突检查只是提前提示，读取已安装列表失败不阻止保存。
+      }
+    }
     await saveSettings(settings => {
       const existing = settings.customProviders;
       if (existing !== undefined && !Array.isArray(existing)) throw new Error("已保存的供应商配置格式不正确");
@@ -544,6 +667,31 @@ async function addProvider() {
 
 <style lang="scss" scoped>
 .customProviderForm {
+  .connectionHint {
+    display: block;
+    margin-bottom: 12px;
+    line-height: 1.6;
+  }
+
+  .apiUrlField {
+    .apiPresets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+
+      .el-button {
+        margin: 0;
+      }
+    }
+
+    .localHint {
+      display: block;
+      margin-top: 6px;
+      line-height: 1.5;
+    }
+  }
+
   .requestHeaders {
     .headersEditor {
       width: 100%;
@@ -593,14 +741,27 @@ async function addProvider() {
 
       .modelRow {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px 28px;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
         align-items: center;
         gap: 8px;
 
-        .el-button {
-          margin: 0;
-          padding: 4px;
+        .modelRowActions {
+          display: flex;
+          align-items: center;
+
+          .el-button {
+            margin: 0;
+            padding: 4px;
+          }
         }
+      }
+
+      .mediaModelMeta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 6px;
       }
 
       .modelSettings {
@@ -680,14 +841,29 @@ async function addProvider() {
     }
   }
 
-  .manualAdd {
-    width: 100%;
+  .manualActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     margin: 16px 0;
+
+    .manualAdd {
+      margin: 0;
+    }
   }
 
   @media (max-width: 560px) {
     .formGrid {
       grid-template-columns: 1fr;
+    }
+
+    .modelList .modelItem .modelRow {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+
+      .modelRowActions {
+        grid-column: 1 / -1;
+        justify-content: flex-end;
+      }
     }
   }
 }

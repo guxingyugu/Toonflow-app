@@ -35,6 +35,11 @@ const aapt = requireFile(join(sdkRoot, "build-tools/36.0.0/aapt2.exe"), "请安�
 const signer = requireFile(join(sdkRoot, "build-tools/36.0.0/lib/apksigner.jar"), "请安装 Android SDK Build Tools 36.0.0。");
 const java = requireFile(javaRoot ? join(javaRoot, "bin/java.exe") : Bun.which("java.exe") || "java.exe", "请设置 JAVA_HOME 为 JDK 17 或更高版本目录。");
 for (const abi of abis) requireFile(join(buildRoot, "runtime", abi, "libbun.so"), "请先执行 bun run --cwd apps/mobile setup。");
+const ffmpegRoot = join(buildRoot, "ffmpeg");
+const ffmpegBinaries = [
+  ["libffmpeg.so", requireFile(join(ffmpegRoot, "ffmpeg"), "请先执行 bun run --cwd apps/mobile setup 准备 Android FFmpeg。")],
+  ["libffprobe.so", requireFile(join(ffmpegRoot, "ffprobe"), "请先执行 bun run --cwd apps/mobile setup 准备 Android FFmpeg。")],
+] as const;
 const gradleLauncher = requireFile(join(buildRoot, "gradle/gradle-9.6.0/lib/gradle-gradle-cli-main-9.6.0.jar"), "请先执行 bun run --cwd apps/mobile setup。");
 
 async function run(command: string[], cwd = staging) {
@@ -95,9 +100,14 @@ for (const abi of abis) {
   const destination = join(staging, "lib", abi, "libbun.so");
   await mkdir(dirname(destination), { recursive: true });
   await copyFile(join(buildRoot, "runtime", abi, "libbun.so"), destination);
+  for (const [library, source] of ffmpegBinaries) {
+    await copyFile(source, join(staging, "lib", abi, library));
+  }
 }
 const thirdParty = join(mobileRoot, "thirdParty.md");
 if (existsSync(thirdParty)) await copyFile(thirdParty, join(staging, "assets/thirdParty.md"));
+const ffmpegLicense = join(mobileRoot, "native/ffmpegLicense.txt");
+if (existsSync(ffmpegLicense)) await copyFile(ffmpegLicense, join(staging, "assets/ffmpegLicense.txt"));
 const browserBridge = join(staging, "assets/browserBridge");
 await mkdir(browserBridge, { recursive: true });
 await copyFile(join(mobileRoot, "native/browserBridge/manifest.json"), join(browserBridge, "manifest.json"));
