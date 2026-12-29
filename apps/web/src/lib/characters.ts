@@ -1,6 +1,7 @@
 import axios from "axios";
 import { computed, ref } from "vue";
 import type { AgentMention } from "@toonflow/contracts/agent/types";
+import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 
 export type CharacterAsset = { name: string; path: string; mimeType: string };
 export type CharacterEntry = {
@@ -62,6 +63,14 @@ export function assetUrl(path: string) {
 
 export function characterAssetLabel(name: string) {
   return name.replace(/-[0-9a-f]{8}(\.[a-z0-9]+)$/i, "$1");
+}
+
+export function suggestedCharacterName(source: string) {
+  const trimmed = source.trim();
+  const base = /\.(png|jpe?g|webp|gif|bmp|avif|apng|svg|ico|mp3|wav|ogg|opus|flac|m4a|aac|pcm)$/i.test(trimmed)
+    ? trimmed.replace(/\.[^.]+$/, "") : trimmed;
+  const name = base.split(/\s*[-－—_]\s*/)[0]?.trim() || base;
+  return (name || "新角色").slice(0, 40);
 }
 
 export function characterCover(character: Pick<CharacterEntry, "cover" | "images">) {
@@ -203,7 +212,7 @@ function storedFileName(file: File, extension: string) {
 }
 
 export async function uploadCharacterAssets(character: CharacterEntry, kind: "image" | "audio", files: File[]) {
-  if (!files.length) return;
+  if (!files.length) return [];
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(character.id)) throw new Error("角色 ID 无效");
   const existing = kind === "image" ? character.images.length : character.voices.length;
   if (existing + files.length > maxFiles[kind]) throw new Error(`每个角色最多上传 ${maxFiles[kind]} 个${kind === "image" ? "参考图" : "音色样本"}`);
@@ -214,16 +223,41 @@ export async function uploadCharacterAssets(character: CharacterEntry, kind: "im
     return { file, name: storedFileName(file, extension) };
   });
   const folder = kind === "image" ? "images" : "voices";
+  const paths: string[] = [];
   try {
     for (const upload of uploads) {
+      const path = `${charactersDirectory}/${character.id}/${folder}/${upload.name}`;
       await axios.put("/api/assets/save", upload.file, {
-        params: { path: `${charactersDirectory}/${character.id}/${folder}/${upload.name}` },
+        params: { path },
         headers: { "Content-Type": "application/octet-stream" },
       });
+      paths.push(path);
     }
   } finally {
     await loadCharacters(true).catch(() => {});
   }
+  return paths;
+}
+
+export async function addCharacterFiles(character: CharacterEntry, kind: "image" | "audio", files: File[]) {
+  const paths = await uploadCharacterAssets(character, kind, files);
+  if (kind === "image" && paths[0] && !character.cover) {
+    await saveCharacter({ id: character.id, name: character.name, cover: paths[0] });
+  }
+  return paths;
+}
+
+export async function addCharacterLibraryAssets(character: CharacterEntry, kind: "image" | "audio", assets: { path: string; name?: string; mimeType?: string }[]) {
+  const files: File[] = [];
+  for (const asset of assets) {
+    const { data, headers } = await axios.get<ArrayBuffer>("/api/assets/read", { params: { path: asset.path }, responseType: "arraybuffer" });
+    const name = asset.name || asset.path.split("/").pop() || "asset";
+    if (!data.byteLength) throw new Error(`${name} 是空文件`);
+    const headerType = String(headers["content-type"] || "").split(";")[0]?.trim() || "";
+    const type = asset.mimeType || (headerType && headerType !== "application/octet-stream" ? headerType : getMediaMimeType({ name, type: "" }));
+    files.push(new File([data], name, { type }));
+  }
+  return addCharacterFiles(character, kind, files);
 }
 
 export async function removeCharacterAsset(characterId: string, path: string) {

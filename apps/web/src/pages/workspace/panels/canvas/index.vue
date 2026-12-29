@@ -136,6 +136,19 @@
         </div>
       </template>
     </el-dialog>
+    <characterPickerDialog
+      v-model:visible="characterUploadVisible"
+      :characters="characters"
+      :kind="characterUploadKind"
+      :sourceName="characterUploadSourceName"
+      :suggestedName="characterUploadRequest?.suggestedName ?? ''"
+      :suggestedDescription="characterUploadRequest?.suggestedDescription ?? ''"
+      :suggestedPrompt="characterUploadRequest?.suggestedPrompt ?? ''"
+      :busyId="characterUploadBusyId"
+      :creating="characterUploadCreating"
+      :defaultMode="characterUploadDefaultMode"
+      @select="addNodeMediaToCharacter"
+      @create="createCharacterFromNode" />
     <teleport to="body">
       <el-button
         v-if="edgeDisconnect && findEdge(edgeDisconnect.id)"
@@ -191,11 +204,12 @@ import { useCanvasHistory } from "./useCanvasHistory";
 import { useCanvasCollab } from "./useCanvasCollab";
 import { canConnectNode, copyNodeData, isNodeReady, mountRemoteNode, useDeferredNodes } from "./useDeferredNodes";
 import { useMediaToolResults } from "./useMediaToolResults";
-import { characterMentions, characters, loadCharacters } from "@/lib/characters";
+import { addCharacterFiles, characterErrorMessage, characterMentions, characters, loadCharacters, saveCharacter, suggestedCharacterName, type CharacterEntry } from "@/lib/characters";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
 import { remapNodeReferences } from "./canvasFiles";
 import { clipboardFilesSupported, readClipboardFiles, readClipboardText, writeClipboardFiles, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
 import nodeMenu from "./components/nodeMenu.vue";
+import characterPickerDialog from "@/components/characterPickerDialog.vue";
 import extensionMenu from "@/pages/workspace/components/extensionMenu.vue";
 import { nodeTarget, workspaceTarget } from "@/pages/workspace/tenantTarget";
 import remoteNode from "./components/remoteNode.vue";
@@ -413,6 +427,19 @@ provide("insertCanvasAsset", async (path: string) => {
   await canvasHistory.batch(async () => { await importCanvasFiles([path], position, context); });
 });
 provide("saveNodeToAssets", publicWeb.value ? undefined : (label: string, outputs: { label: string; output: NodeOutput }[]) => assetLibraryRef.value?.openSave([{ label, outputs }]));
+type CharacterNodeUpload = { nodeId: string; kind: "image" | "audio"; media: { url: string; mimeType: string }; label: string; prompt: string };
+type CharacterUploadRequest = { nodeId: string; kind: "image" | "audio"; directory: string; media: { url: string; mimeType: string }; sourceName: string; suggestedName: string; suggestedDescription: string; suggestedPrompt: string };
+const characterUploadRequest = shallowRef<CharacterUploadRequest>();
+const characterUploadVisible = ref(false);
+const characterUploadBusyId = ref("");
+const characterUploadCreating = ref(false);
+const characterUploadKind = computed<"image" | "audio">(() => characterUploadRequest.value?.kind ?? "image");
+const characterUploadSourceName = computed(() => characterUploadRequest.value?.sourceName ?? "");
+const characterUploadDefaultMode = computed<"create" | "existing">(() => {
+  const request = characterUploadRequest.value;
+  return request?.suggestedPrompt || request?.suggestedDescription ? "create" : characters.value.length ? "existing" : "create";
+});
+provide("addMediaToCharacter", publicWeb.value ? undefined : (request: CharacterNodeUpload) => openCharacterUpload(request));
 function saveSelectionToAssets(selection: GraphNode[]) {
   const nodes = getSelectionTree(selection, flow.getNodes.value).flatMap(node => {
     const outputs = getAssetOutputs(node.data ?? {});
@@ -918,6 +945,75 @@ async function importCharacterToCanvas(characterId: string, position: XYPosition
     directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow,
   });
   if (ids.length) ElMessage.success(`已导入角色「${character.name}」`);
+}
+
+function openCharacterUpload(request: CharacterNodeUpload) {
+  const directory = project.value?.directory;
+  if (publicWeb.value || !props.active || props.settingsVisible || !directory) return;
+  if (!flow.findNode(request.nodeId)) return;
+  const url = request.media.url.replace(/\\/g, "/");
+  const mimeType = request.media.mimeType;
+  if (!url || !mimeType) return;
+  if (/^(?:https?:|blob:|data:)/i.test(url)) {
+    ElMessage.warning("当前素材不在工作区中，无法添加到角色库");
+    return;
+  }
+  const sourceName = request.label.trim() || url.split("/").pop() || "";
+  const prompt = request.prompt.trim();
+  characterUploadRequest.value = {
+    nodeId: request.nodeId, kind: request.kind, directory,
+    media: { url, mimeType }, sourceName,
+    suggestedName: suggestedCharacterName(sourceName),
+    suggestedDescription: prompt.slice(0, 2000),
+    suggestedPrompt: prompt.slice(0, 4000),
+  };
+  characterUploadVisible.value = true;
+  void loadCharacters(true).catch(error => ElMessage.error(characterErrorMessage(error, "读取角色库失败")));
+}
+
+async function readCharacterUploadFile(request: CharacterUploadRequest) {
+  const bytes = await useWorkspaceFiles(request.directory).read(request.media.url);
+  if (!bytes.byteLength) throw new Error("素材文件为空");
+  const name = request.media.url.split("/").pop() || (request.kind === "image" ? "image.png" : "audio");
+  return new File([bytes], name, { type: request.media.mimeType });
+}
+
+async function addNodeMediaToCharacter(character: CharacterEntry) {
+  const request = characterUploadRequest.value;
+  if (!request || characterUploadBusyId.value || characterUploadCreating.value) return;
+  characterUploadBusyId.value = character.id;
+  try {
+    if (!flow.findNode(request.nodeId)) throw new Error("节点已不存在，请关闭后重试");
+    const file = await readCharacterUploadFile(request);
+    const latest = characters.value.find(item => item.id === character.id) ?? character;
+    await addCharacterFiles(latest, request.kind, [file]);
+    ElMessage.success(request.kind === "image" ? `已添加为角色「${character.name}」的参考图` : `已添加为角色「${character.name}」的音色`);
+    characterUploadVisible.value = false;
+    characterUploadRequest.value = undefined;
+  } catch (error) {
+    ElMessage.error(characterErrorMessage(error, "添加到角色库失败"));
+  } finally {
+    characterUploadBusyId.value = "";
+  }
+}
+
+async function createCharacterFromNode(draft: { name: string; category: string; description: string; prompt: string }) {
+  const request = characterUploadRequest.value;
+  if (!request || characterUploadCreating.value || characterUploadBusyId.value) return;
+  characterUploadCreating.value = true;
+  try {
+    if (!flow.findNode(request.nodeId)) throw new Error("节点已不存在，请关闭后重试");
+    const file = await readCharacterUploadFile(request);
+    const created = await saveCharacter(draft);
+    await addCharacterFiles(created, request.kind, [file]);
+    ElMessage.success(`已创建角色「${created.name}」并添加${request.kind === "image" ? "参考图" : "音色样本"}`);
+    characterUploadVisible.value = false;
+    characterUploadRequest.value = undefined;
+  } catch (error) {
+    ElMessage.error(characterErrorMessage(error, "创建角色并添加素材失败"));
+  } finally {
+    characterUploadCreating.value = false;
+  }
 }
 
 // 画布扣掉压在上面的面板后剩下的矩形，四周再留 16px。面板由工作区提供（对话面板、右上角搜索、底部工具条），

@@ -77,7 +77,10 @@
             <template v-if="editingCharacter">
               <div class="visualSectionHeader">
                 <strong>参考图</strong>
-                <el-button size="small" text :icon="IconUpload" :loading="uploading === 'image'" :disabled="busy" @click="pickAssets('image')">上传</el-button>
+                <div class="visualActions">
+                  <el-button size="small" text :icon="IconLibraryPhoto" :disabled="busy" title="从素材库选择参考图" @click="openAssetPicker('image')">素材库</el-button>
+                  <el-button size="small" text :icon="IconUpload" :loading="uploading === 'image'" :disabled="busy" @click="pickAssets('image')">上传</el-button>
+                </div>
               </div>
               <div v-if="editingCharacter.images.length" class="refGrid">
                 <div v-for="asset in editingCharacter.images" :key="asset.path" class="refTile" :class="{ isCover: mainImagePath === asset.path }">
@@ -120,7 +123,10 @@
                   <strong>语音</strong>
                   <span>自动朗读“我是角色名 + 角色介绍”，也可以上传其他音色样本；最多 5 条上传音频，单个不超过 50 MB</span>
                 </div>
-                <el-button size="small" :icon="IconUpload" :loading="uploading === 'audio'" :disabled="busy" @click="pickAssets('audio')">上传音频</el-button>
+                <div class="sectionActions">
+                  <el-button size="small" text :icon="IconLibraryPhoto" :disabled="busy" title="从素材库选择音频" @click="openAssetPicker('audio')">从素材库</el-button>
+                  <el-button size="small" :icon="IconUpload" :loading="uploading === 'audio'" :disabled="busy" @click="pickAssets('audio')">上传音频</el-button>
+                </div>
               </div>
               <div class="synthPanel">
                 <div class="synthPreview" :class="{ placeholder: !introPreviewText }">{{ introPreviewText || "填写角色名、角色介绍或角色提示词后，可合成自我介绍语音" }}</div>
@@ -159,6 +165,17 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="assetPickerVisible" class="characterAssetDialog" :title="assetPickerKind === 'image' ? '从素材库选择参考图' : '从素材库选择音频'" width="min(1200px, 88vw)" alignCenter appendToBody destroyOnClose :closeOnClickModal="false" :before-close="beforeAssetPickerClose" @closed="libraryPicked = []">
+      <assetLibrary :modelValue="assetPickerVisible" expanded :accept="assetPickerAccept" :canSelect="canSelectLibraryAsset" :selecting="assetImporting" :selectionOrder="librarySelectionOrder" @select="toggleLibraryAsset" />
+      <template #footer>
+        <div class="assetPickerFooter">
+          <span aria-live="polite">已选 {{ libraryPicked.length }} 项</span>
+          <el-button :disabled="assetImporting" @click="assetPickerVisible = false">取消</el-button>
+          <el-button type="primary" :loading="assetImporting" :disabled="!libraryPicked.length" @click="confirmLibraryAssets">确定</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <input ref="fileInput" class="fileInput" type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/opus,audio/aac,audio/flac" aria-label="选择角色素材" @change="importFiles" />
   </div>
 </template>
@@ -167,15 +184,17 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
-  IconMicrophone, IconPencil, IconPhoto, IconPlayerPause, IconPlayerPlay, IconPlus, IconSearch, IconStar, IconStarFilled,
+  IconLibraryPhoto, IconMicrophone, IconPencil, IconPhoto, IconPlayerPause, IconPlayerPlay, IconPlus, IconSearch, IconStar, IconStarFilled,
   IconTrash, IconUpload, IconUser, IconUsers,
 } from "@tabler/icons-vue";
 import {
-  assetUrl, characterAssetLabel, characterAudioModels, characterAudioModelsError, characterAudioModelsLoaded, characterAudioModelsLoading,
+  addCharacterLibraryAssets, assetUrl, characterAssetLabel, characterAudioModels, characterAudioModelsError, characterAudioModelsLoaded, characterAudioModelsLoading,
   characterCover, characterErrorMessage, characterIntroText, characters, charactersError, charactersLoaded, charactersLoading,
   generateCharacterVoice, loadCharacterAudioModels, loadCharacters, removeCharacter, removeCharacterAsset, saveCharacter, sortedCharacterVoices,
   uploadCharacterAssets, type CharacterAsset, type CharacterAudioModel, type CharacterEntry,
 } from "@/lib/characters";
+import { acceptsMediaFile, getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
+import assetLibrary from "@/pages/workspace/panels/canvas/components/assetLibrary.vue";
 
 const props = defineProps<{ active: boolean }>();
 const searchQuery = ref("");
@@ -188,13 +207,21 @@ const synthesizing = ref(false);
 const updatingCover = ref(false);
 const pendingKind = ref<"image" | "audio">("image");
 const fileInput = ref<HTMLInputElement>();
+const assetPickerVisible = ref(false);
+const assetPickerKind = ref<"image" | "audio">("image");
+const assetImporting = ref(false);
+const libraryPicked = ref<{ name: string; path: string }[]>([]);
 const voiceModelKey = ref("");
 const voiceId = ref("");
 const playingIntroId = ref("");
 let introAudio: HTMLAudioElement | undefined;
 const form = reactive({ name: "", category: "", description: "", prompt: "" });
 const editingCharacter = computed(() => characters.value.find(character => character.id === editingId.value));
-const busy = computed(() => saving.value || !!uploading.value || synthesizing.value || updatingCover.value);
+const busy = computed(() => saving.value || !!uploading.value || synthesizing.value || updatingCover.value || assetImporting.value);
+const imageAssetAccept = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif";
+const audioAssetAccept = "audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/opus,audio/aac,audio/flac";
+const assetPickerAccept = computed(() => assetPickerKind.value === "image" ? imageAssetAccept : audioAssetAccept);
+const librarySelectionOrder = computed(() => new Map(libraryPicked.value.map((asset, index) => [asset.path, index + 1])));
 const categoryOptions = computed(() => [...new Set(characters.value.map(character => character.category.trim()).filter(Boolean))]
   .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })));
 const categoryFilters = computed(() => {
@@ -311,6 +338,9 @@ function resetEditor() {
   saving.value = false;
   synthesizing.value = false;
   updatingCover.value = false;
+  assetPickerVisible.value = false;
+  assetImporting.value = false;
+  libraryPicked.value = [];
 }
 
 function beforeEditorClose(done: () => void) {
@@ -367,11 +397,54 @@ function pickAssets(kind: "image" | "audio") {
   pendingKind.value = kind;
   const input = fileInput.value;
   if (!input) return;
-  input.accept = kind === "image"
-    ? "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
-    : "audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/opus,audio/aac,audio/flac";
+  input.accept = kind === "image" ? imageAssetAccept : audioAssetAccept;
   input.value = "";
   input.click();
+}
+
+function openAssetPicker(kind: "image" | "audio") {
+  if (!editingCharacter.value || busy.value) return;
+  assetPickerKind.value = kind;
+  libraryPicked.value = [];
+  assetPickerVisible.value = true;
+}
+
+function canSelectLibraryAsset(entry: { name: string; type: string }) {
+  return entry.type === "file" && acceptsMediaFile(assetPickerAccept.value, { name: entry.name, type: "" });
+}
+
+function toggleLibraryAsset(entry: { name: string; path: string; type: string }) {
+  if (assetImporting.value || !canSelectLibraryAsset(entry)) return;
+  libraryPicked.value = libraryPicked.value.some(asset => asset.path === entry.path)
+    ? libraryPicked.value.filter(asset => asset.path !== entry.path)
+    : [...libraryPicked.value, { name: entry.name, path: entry.path }];
+}
+
+function beforeAssetPickerClose(done: () => void) {
+  if (assetImporting.value) {
+    ElMessage.warning("正在从素材库添加素材，请稍候");
+    return;
+  }
+  done();
+}
+
+async function confirmLibraryAssets() {
+  const character = editingCharacter.value;
+  const picks = libraryPicked.value;
+  if (!character || !picks.length || assetImporting.value) return;
+  assetImporting.value = true;
+  try {
+    await addCharacterLibraryAssets(character, assetPickerKind.value, picks.map(asset => ({
+      ...asset, mimeType: getMediaMimeType({ name: asset.name, type: "" }),
+    })));
+    ElMessage.success(assetPickerKind.value === "image" ? `已从素材库添加 ${picks.length} 张参考图` : `已从素材库添加 ${picks.length} 条音色`);
+    libraryPicked.value = [];
+    assetPickerVisible.value = false;
+  } catch (error) {
+    ElMessage.error(characterErrorMessage(error, "从素材库添加素材失败"));
+  } finally {
+    assetImporting.value = false;
+  }
 }
 
 async function importFiles(event: Event) {
@@ -623,6 +696,7 @@ async function toggleIntro(character: CharacterEntry) {
 .profileEditor { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 22px; align-items: start; }
 .visualColumn { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .visualSectionHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; font-size: 13px; strong { font-weight: 600; } small { color: var(--el-text-color-secondary); font-size: 12px; } }
+.visualActions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; :deep(.el-button) { margin-left: 0; } }
 .mainImageBox { display: grid; place-items: center; width: 100%; aspect-ratio: 3 / 4; overflow: hidden; border: 1px solid var(--el-border-color-lighter); border-radius: var(--el-border-radius-base); background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
 .mainImage { display: block; width: 100%; height: 100%; }
 .mainImageEmpty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 100%; padding: 10px; border: 0; background: transparent; color: var(--el-text-color-secondary); font: inherit; font-size: 12px; line-height: 1.6; text-align: center; cursor: pointer; &:disabled { cursor: default; opacity: 0.8; } &:not(:disabled):hover { color: var(--el-color-primary); } }
@@ -641,6 +715,7 @@ async function toggleIntro(character: CharacterEntry) {
   .sectionHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
   .sectionText { display: flex; flex-direction: column; gap: 3px; min-width: 0; strong { font-size: 14px; } span { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; } }
   .sectionHeader :deep(.el-button) { flex-shrink: 0; }
+  .sectionActions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; :deep(.el-button) { margin-left: 0; } }
   .sectionEmpty { padding: 14px 0; border: 1px dashed var(--el-border-color-lighter); border-radius: var(--el-border-radius-base); color: var(--el-text-color-secondary); font-size: 13px; text-align: center; }
 }
 .sectionEmpty { padding: 14px 0; border: 1px dashed var(--el-border-color-lighter); border-radius: var(--el-border-radius-base); color: var(--el-text-color-secondary); font-size: 13px; text-align: center; }
@@ -658,6 +733,9 @@ async function toggleIntro(character: CharacterEntry) {
 .editorHint, .createHint { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; }
 .fileInput { display: none; }
 :global(.characterDialog .el-dialog__body) { max-height: calc(100dvh - 190px); overflow-y: auto; }
+:global(.characterAssetDialog) { display: flex; flex-direction: column; height: 80dvh; max-height: calc(100dvh - var(--titleBarHeight, 0px) - 32px); overflow: hidden; }
+:global(.characterAssetDialog .el-dialog__body) { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.assetPickerFooter { display: flex; align-items: center; gap: 8px; span { margin-inline-end: auto; color: var(--el-text-color-secondary); } :deep(.el-button + .el-button) { margin-left: 0; } }
 
 @media (max-width: 720px) {
   .profileEditor { grid-template-columns: 1fr; gap: 16px; }

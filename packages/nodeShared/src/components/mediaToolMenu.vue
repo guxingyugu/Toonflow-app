@@ -1,5 +1,5 @@
 <template>
-  <el-popover v-if="available.length" ref="popover" trigger="click" role="menu" placement="bottom-start" :width="columnWidth"
+  <el-popover v-if="available.length || canAddToCharacter" ref="popover" trigger="click" role="menu" placement="bottom-start" :width="columnWidth"
     :persistent="false" :showArrow="false" :disabled="disabled" :popperOptions="rootOptions"
     :popperStyle="{ padding: '5px 0', minWidth: 0, '--cascade-column-width': columnWidth }"
     @beforeEnter="openMenu" @afterEnter="focusMenu" @beforeLeave="expanded = false">
@@ -11,7 +11,7 @@
     </template>
     <div v-if="expanded" class="toolMenu nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @wheel.stop @dblclick.stop>
       <p v-if="!mime" class="sourceHint">{{ importSource ? '选好工具后，选择要处理的素材' : '添加或生成素材后即可使用工具' }}</p>
-      <label v-if="available.length > 7" class="toolSearch">
+      <label v-if="available.length + (canAddToCharacter ? 1 : 0) > 7" class="toolSearch">
         <icon-search :size="15" aria-hidden="true" />
         <input ref="searchInput" v-model.trim="query" type="search" placeholder="搜索工具" aria-label="搜索工具"
           @keydown.stop @keydown.enter="chooseSearchResult" @keydown.down.prevent="menu?.focusFirst(true)" @keydown.esc.prevent="close(true)" />
@@ -31,7 +31,7 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } f
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { translate } from "@toonflow/i18n/vue";
 import { ElButton, ElMessage, ElPopover, type PopoverProps } from "element-plus";
-import { IconChevronDown, IconSearch } from "@tabler/icons-vue";
+import { IconChevronDown, IconSearch, IconUserPlus } from "@tabler/icons-vue";
 import cascadeMenuItems, { type CascadeMenuItem } from "./cascadeMenuItems.vue";
 import mediaSourcePicker from "./mediaSourcePicker.vue";
 import type { MediaTool, MediaToolSelection } from "../mediaTools";
@@ -55,6 +55,7 @@ const { findNode, onNodeDragStart, onSelectionStart, onMoveStart } = useVueFlow(
 const getCanvas = inject<() => { id: string } | undefined>("canvas", () => undefined);
 const getDirectory = inject<() => string>("workspaceDirectory", () => "");
 const openModelInstaller = inject<(id: string) => Promise<boolean> | undefined>("openModelInstaller");
+const addMediaToCharacter = inject<((input: { nodeId: string; kind: "image" | "audio"; media: { url: string; mimeType: string }; label: string; prompt: string }) => void) | undefined>("addMediaToCharacter", undefined);
 const model = useNodeModel();
 const modelItems = shallowRef<Map<string, LocalModelItem>>();
 const modelError = shallowRef<Error & { status?: number }>();
@@ -74,6 +75,11 @@ const importing = ref(false);
 const query = ref("");
 const expanded = ref(false);
 const mime = computed(() => (props.source?.mimeType ?? props.mimeType)?.split(";")[0]?.trim().toLowerCase());
+const canAddToCharacter = computed(() => !!addMediaToCharacter && !!props.source?.url && !!props.source?.mimeType && (props.sourceKind === "image" || props.sourceKind === "audio"));
+const characterItemId = "saveToCharacterLibrary";
+const characterItem = computed<CascadeMenuItem | undefined>(() => canAddToCharacter.value ? {
+  id: characterItemId, type: characterItemId, label: translate("添加到角色库"), icon: IconUserPlus,
+} : undefined);
 
 function acceptsSource(tool: MediaTool, sourceType: string) {
   return !tool.sourceMimeTypes || tool.sourceMimeTypes.some(pattern => {
@@ -184,17 +190,24 @@ const rootOptions: NonNullable<PopoverProps["popperOptions"]> = {
 
 const items = computed<CascadeMenuItem[]>(() => {
   const { groups } = catalog.value;
+  const tokens = normalizeSearch(query.value).trim().split(/\s+/).filter(Boolean);
+  const matches = (text: string) => tokens.every(token => text.includes(token));
+  let entries: CascadeMenuItem[];
   if (query.value) {
-    const tokens = normalizeSearch(query.value).trim().split(/\s+/);
-    const matches = (text: string) => tokens.every(token => text.includes(token));
-    return [...groups.values()].flatMap(tools => tools.flatMap<CascadeMenuItem>(item => {
+    entries = [...groups.values()].flatMap(tools => tools.flatMap<CascadeMenuItem>(item => {
       if (matches(item.searchText)) return [item];
       return (item.children ?? []).filter(child => matches(item.searchText + " " + normalizeSearch(child.label)))
         .map(child => ({ ...child, label: `${item.label} · ${child.label}` }));
     }));
+  } else if (!grouped.value) {
+    entries = [...groups.values()].flat();
+  } else {
+    entries = [...groups].flatMap<CascadeMenuItem>(([group, children]) => group ? [{ id: group, label: translate(group), icon: children[0]?.icon, children }] : children);
   }
-  if (!grouped.value) return [...groups.values()].flat();
-  return [...groups].flatMap<CascadeMenuItem>(([group, children]) => group ? [{ id: group, label: translate(group), icon: children[0]?.icon, children }] : children);
+  const character = characterItem.value;
+  if (!character) return entries;
+  if (query.value && !matches(normalizeSearch(character.label))) return entries;
+  return [...entries, { ...character, divided: !query.value && entries.length > 0 }];
 });
 
 function chooseSearchResult(event: KeyboardEvent) {
@@ -227,6 +240,17 @@ function close(returnFocus = false) {
 }
 
 async function select(id: string) {
+  if (id === characterItemId) {
+    if (!addMediaToCharacter || props.disabled || !props.source?.url || !props.source.mimeType || (props.sourceKind !== "image" && props.sourceKind !== "audio")) return;
+    const data = node.data as Record<string, unknown>;
+    const label = typeof data.label === "string" ? data.label : "";
+    const prompt = typeof data.prompt === "string" ? data.prompt : "";
+    close();
+    addMediaToCharacter({
+      nodeId: node.id, kind: props.sourceKind, media: { url: props.source.url, mimeType: props.source.mimeType }, label, prompt,
+    });
+    return;
+  }
   const entry = catalog.value.commands.get(id);
   const anchor = trigger.value?.$el;
   if (!entry || props.disabled || !(anchor instanceof HTMLElement)) return;

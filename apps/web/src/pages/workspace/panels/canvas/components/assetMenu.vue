@@ -1,7 +1,7 @@
 <template>
   <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" :hideOnClick="false" popperClass="assetActionMenu" @command="handleCommand" @visibleChange="(opened: boolean) => { if (!opened) moveVisible = false; }">
     <template #dropdown>
-      <assetMenuItems v-if="activeEntry" :canInsert="!!insert && activeEntry.type === 'file'" :isFile="activeEntry.type === 'file'" :busy="busy" :remote="activeEntry.remote">
+      <assetMenuItems v-if="activeEntry" :canInsert="!!insert && activeEntry.type === 'file'" :isFile="activeEntry.type === 'file'" :addCharacter="canAddCharacter" :busy="busy" :remote="activeEntry.remote">
         <template #move>
           <el-popover v-model:visible="moveVisible" trigger="hover" placement="right-start" :width="220" :offset="0" :showArrow="false" :showAfter="0" :hideAfter="150" appendTo=".assetActionMenu">
             <template #reference>
@@ -50,18 +50,25 @@ import saveFile from "@/lib/saveFile";
 import { ElMessage, ElMessageBox, type DropdownInstance } from "element-plus";
 import { IconChevronRight, IconFolder, IconFolderPlus } from "@tabler/icons-vue";
 import { assetColors, type AssetColor, type AssetMark } from "@toonflow/contracts/assetMarks";
+import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
 import assetMenuItems from "./assetMenuItems.vue";
 
 type AssetEntry = AssetMark & { name: string; path: string; type: "file" | "directory"; children?: AssetEntry[]; remote?: boolean };
 // insert：拖放到画布的替代入口，供触屏等无法原生拖放的场景把素材放到视口中心。
 const props = defineProps<{ entries: AssetEntry[]; insert?: (path: string) => Promise<void> }>();
-const emit = defineEmits<{ changed: [path?: string, target?: string] }>();
+const emit = defineEmits<{ changed: [path?: string, target?: string]; addCharacter: [entry: AssetEntry] }>();
 const menu = ref<DropdownInstance>();
 const menuAnchor = shallowRef({ getBoundingClientRect: () => new DOMRect() });
 const activeEntry = shallowRef<AssetEntry>();
 const moveVisible = ref(false);
 const busy = ref(false);
 const parentPath = computed(() => activeEntry.value?.path.split("/").slice(0, -1).join("/") || ".");
+const canAddCharacter = computed(() => {
+  const entry = activeEntry.value;
+  if (!entry || entry.type !== "file") return false;
+  const mimeType = getMediaMimeType({ name: entry.name, type: "" });
+  return mimeType.startsWith("image/") || mimeType.startsWith("audio/");
+});
 const moveFolders = computed(() => {
   function flatten(items: AssetEntry[]): { label: string; path: string }[] {
     return items.filter(item => item.type === "directory").flatMap(item => [
@@ -195,6 +202,10 @@ async function handleCommand(command: string) {
   const parent = parentPath.value;
   closeMenu();
   if (command === "mark") return openMark(entry);
+  if (command === "addCharacter") {
+    emit("addCharacter", entry);
+    return;
+  }
   try {
     if (command === "insert") await props.insert?.(entry.path);
     if (command === "download") {

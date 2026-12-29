@@ -6,6 +6,7 @@
       <el-dropdown-item command="move" :disabled="busy" :divided="canInsert">
         <slot name="move"><span class="moveLabel">移动到<icon-chevron-right :size="14" aria-hidden="true" /></span></slot>
       </el-dropdown-item>
+      <el-dropdown-item v-if="addCharacter" command="addCharacter" :disabled="busy">添加到角色库</el-dropdown-item>
       <el-dropdown-item v-if="isFile" command="mark" :disabled="busy" divided>标签与评级</el-dropdown-item>
       <el-dropdown-item v-if="isFile" command="download">下载</el-dropdown-item>
       <el-dropdown-item command="rename" :disabled="busy">重命名</el-dropdown-item>
@@ -15,7 +16,7 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{ canInsert: boolean; isFile: boolean; busy?: boolean; remote?: boolean }>();
+defineProps<{ canInsert: boolean; isFile: boolean; addCharacter?: boolean; busy?: boolean; remote?: boolean }>();
 </script>
 
 <style scoped lang="scss">

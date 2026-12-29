@@ -42,7 +42,20 @@
   </el-card>
 
   <input ref="fileInput" type="file" multiple hidden aria-label="选择本地素材" :disabled="uploading" @change="uploadFiles" />
-  <assetMenu v-if="visible" ref="assetMenuRef" :entries="entries" :insert="canSelect ? undefined : insertCanvasAsset" @changed="refreshAssets" />
+  <assetMenu v-if="visible" ref="assetMenuRef" :entries="entries" :insert="canSelect ? undefined : insertCanvasAsset" @changed="refreshAssets" @addCharacter="chooseCharacterForAsset" />
+  <characterPickerDialog
+    v-model:visible="characterDialogVisible"
+    :characters="characters"
+    :kind="characterKind"
+    :sourceName="characterAsset?.name"
+    :suggestedName="characterSuggestionName"
+    :suggestedDescription="''"
+    :suggestedPrompt="''"
+    :busyId="characterBusyId"
+    :creating="characterCreating"
+    :defaultMode="characterDefaultMode"
+    @select="addAssetToCharacter"
+    @create="createCharacterFromAsset" />
 
   <el-image-viewer v-if="previewAsset?.kind === 'image'" :urlList="[mediaSrc]" teleported @error="handleError" @close="previewAsset = undefined" />
 
@@ -161,6 +174,8 @@ import assetMenu from "./assetMenu.vue";
 import assetBrowser from "./assetBrowser.vue";
 import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
 import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
+import characterPickerDialog from "@/components/characterPickerDialog.vue";
+import { addCharacterLibraryAssets, characters, loadCharacters, saveCharacter, suggestedCharacterName, type CharacterEntry } from "@/lib/characters";
 
 type AssetEntry = { name: string; path: string; type: "file" | "directory"; children?: AssetEntry[]; draft?: boolean; remote?: boolean; error?: string };
 type AssetOutput = { label: string; output: NodeOutput };
@@ -192,6 +207,13 @@ const newFolderParent = ref<string>();
 const newFolderName = ref("");
 const folderSaving = ref(false);
 const assetMenuRef = ref<InstanceType<typeof assetMenu>>();
+const characterAsset = shallowRef<AssetEntry>();
+const characterKind = ref<"image" | "audio">("image");
+const characterDialogVisible = ref(false);
+const characterBusyId = ref("");
+const characterCreating = ref(false);
+const characterSuggestionName = computed(() => characterAsset.value ? suggestedCharacterName(characterAsset.value.name) : "");
+const characterDefaultMode = computed<"create" | "existing">(() => characters.value.length ? "existing" : "create");
 const insertCanvasAsset = inject<((path: string) => Promise<void>) | undefined>("insertCanvasAsset", undefined);
 const previewAsset = ref<{ name: string; url: string; kind: "image" | "audio" | "video" }>();
 const { src: mediaSrc, preparing, error: previewError, handleError, handleLoaded } = useMediaPreview(() => previewAsset.value?.url, () => previewAsset.value?.kind ?? "image");
@@ -228,6 +250,57 @@ function openItemMenu(event: MouseEvent, entry: AssetEntry) {
   event.preventDefault();
   event.stopPropagation();
   assetMenuRef.value?.openMenu(event, entry);
+}
+
+async function chooseCharacterForAsset(entry: AssetEntry) {
+  const kind = mediaKind(entry);
+  if (entry.type !== "file" || (kind !== "image" && kind !== "audio")) return;
+  try {
+    await loadCharacters(true);
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  characterAsset.value = entry;
+  characterKind.value = kind;
+  characterDialogVisible.value = true;
+}
+
+function libraryAssetInput(entry: AssetEntry) {
+  return { name: entry.name, path: entry.path, mimeType: getMediaMimeType({ name: entry.name, type: "" }) };
+}
+
+async function addAssetToCharacter(character: CharacterEntry) {
+  const asset = characterAsset.value;
+  if (!asset || characterBusyId.value || characterCreating.value) return;
+  characterBusyId.value = character.id;
+  try {
+    await addCharacterLibraryAssets(character, characterKind.value, [libraryAssetInput(asset)]);
+    ElMessage.success(`已添加到角色「${character.name}」`);
+    characterDialogVisible.value = false;
+    characterAsset.value = undefined;
+  } catch (error) {
+    showError(error);
+  } finally {
+    characterBusyId.value = "";
+  }
+}
+
+async function createCharacterFromAsset(draft: { name: string; category: string; description: string; prompt: string }) {
+  const asset = characterAsset.value;
+  if (!asset || characterCreating.value || characterBusyId.value) return;
+  characterCreating.value = true;
+  try {
+    const created = await saveCharacter(draft);
+    await addCharacterLibraryAssets(created, characterKind.value, [libraryAssetInput(asset)]);
+    ElMessage.success(`已创建角色「${created.name}」并添加${characterKind.value === "image" ? "参考图" : "音色样本"}`);
+    characterDialogVisible.value = false;
+    characterAsset.value = undefined;
+  } catch (error) {
+    showError(error);
+  } finally {
+    characterCreating.value = false;
+  }
 }
 
 async function refreshAssets(path?: string, target?: string) {
