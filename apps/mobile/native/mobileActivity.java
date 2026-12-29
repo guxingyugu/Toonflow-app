@@ -82,6 +82,7 @@ public class mobileActivity extends Activity {
   private volatile Uri localOrigin;
   private boolean isTablet;
   private Process bunProcess;
+  private final StringBuilder bunOutput = new StringBuilder();
   private FrameLayout root;
   private WebView webView;
   private GeckoView geckoView;
@@ -106,7 +107,13 @@ public class mobileActivity extends Activity {
   private final Runnable startupTimeout = () -> {
     synchronized (processLock) {
       if (stopping || failed || localOrigin != null || bunProcess == null || !bunProcess.isAlive()) return;
-      showError("Bun 启动超时（60 秒）。请通过 Logcat 查看 ToonflowMobile 日志。", null);
+      String output;
+      synchronized (bunOutput) {
+        output = bunOutput.toString().trim();
+      }
+      if (output.length() > 2000) output = output.substring(output.length() - 2000);
+      showError("Bun 启动超时（90 秒）。请完全退出并重新打开 Toonflow；如仍失败，请通过 Logcat 查看 ToonflowMobile 日志。"
+        + (output.isEmpty() ? "" : "\n\n最近日志：\n" + output), null);
       stopBun();
     }
   };
@@ -660,6 +667,7 @@ public class mobileActivity extends Activity {
 
   private void startBun() {
     try {
+      stopStaleBunProcesses();
       String nativeDirectory = getApplicationInfo().nativeLibraryDir;
       File runtime = new File(nativeDirectory, "libbun.so");
       if (!runtime.canExecute()) throw new IOException("APK 中缺少可执行 Bun：" + runtime);
@@ -687,9 +695,8 @@ public class mobileActivity extends Activity {
         if (stopping) return;
         bunProcess = builder.start();
         process = bunProcess;
-        mainHandler.postDelayed(startupTimeout, 60000);
+        mainHandler.postDelayed(startupTimeout, 90000);
       }
-      StringBuilder outputTail = new StringBuilder();
       Thread readerThread = new Thread(() -> {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
           String line;
@@ -698,9 +705,9 @@ public class mobileActivity extends Activity {
               Log.i("ToonflowMobile", line);
               // 压缩源码上下文保留在 Logcat，避免淹没错误页面中的原因与堆栈。
               if (line.matches("^\\s*\\d+\\s*\\|.*")) continue;
-              synchronized (outputTail) {
-                outputTail.append(line, Math.max(0, line.length() - 8191), line.length()).append('\n');
-                if (outputTail.length() > 8192) outputTail.delete(0, outputTail.length() - 8192);
+              synchronized (bunOutput) {
+                bunOutput.append(line, Math.max(0, line.length() - 8191), line.length()).append('\n');
+                if (bunOutput.length() > 8192) bunOutput.delete(0, bunOutput.length() - 8192);
               }
               continue;
             }
@@ -737,12 +744,59 @@ public class mobileActivity extends Activity {
         // ACT: 子进程可能继承输出管道，退出提示最多等待 200ms 排空日志。
         try { readerThread.join(200); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
         String output;
-        synchronized (outputTail) { output = outputTail.toString().trim(); }
+        synchronized (bunOutput) { output = bunOutput.toString().trim(); }
         showError("Bun 已退出，退出码：" + exitCode + (output.isEmpty() ? "。请通过 Logcat 查看 ToonflowMobile 日志。" : "\n\n" + output), null);
       }
     } catch (Exception error) {
       if (!stopping) showError("无法启动本地 Bun 服务：" + error.getMessage(), error);
       stopBun();
+    }
+  }
+
+  /** 闪退、强制停止或更新后，上一次 Bun 及其子进程可能来不及退出；启动前只结束本应用 UID 下的 libbun.so 进程。 */
+  private void stopStaleBunProcesses() {
+    File[] entries = new File("/proc").listFiles();
+    if (entries == null) return;
+    int selfPid = android.os.Process.myPid();
+    String selfUid = String.valueOf(android.os.Process.myUid());
+    int killed = 0;
+    for (File entry : entries) {
+      if (!entry.getName().matches("\\d+")) continue;
+      int pid;
+      try {
+        pid = Integer.parseInt(entry.getName());
+        if (pid == selfPid) continue;
+        String status = new String(Files.readAllBytes(new File(entry, "status").toPath()), StandardCharsets.UTF_8);
+        boolean sameUid = false;
+        for (String line : status.split("\n")) {
+          if (!line.startsWith("Uid:")) continue;
+          String[] fields = line.substring(4).trim().split("\\s+");
+          sameUid = fields.length > 0 && fields[0].equals(selfUid);
+          break;
+        }
+        if (!sameUid) continue;
+        String cmdline = new String(Files.readAllBytes(new File(entry, "cmdline").toPath()), StandardCharsets.UTF_8);
+        boolean isBun = false;
+        // x86 模拟器或使用 ARM 转译的设备会把 libbun.so 放在包装程序后的参数里。
+        for (String argument : cmdline.split("\u0000")) {
+          if (!argument.endsWith("/libbun.so")) continue;
+          isBun = true;
+          break;
+        }
+        if (!isBun) continue;
+        android.os.Process.sendSignal(pid, 9);
+        killed++;
+        Log.i("ToonflowMobile", "清理残留 Bun 进程：" + pid);
+      } catch (Exception error) {
+        // ACT: 其他 UID 的进程或已退出进程无法读取时直接跳过，不阻止本次启动。
+      }
+    }
+    if (killed > 0) {
+      try {
+        Thread.sleep(100);
+      } catch (InterruptedException error) {
+        Thread.currentThread().interrupt();
+      }
     }
   }
 

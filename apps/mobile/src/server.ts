@@ -106,6 +106,7 @@ let stopAutomations: (() => Promise<void>) | undefined;
 if (connection.proxy) {
   app.use(connection.proxy);
 } else {
+  console.log("[启动] 正在初始化应用服务…");
   const { createApp } = await import("@toonflow/server/app");
   toonflow = await createApp({
     webRoot: resolve(resources, "web"),
@@ -120,6 +121,7 @@ if (connection.proxy) {
     mode: "standalone",
   });
   app.use(toonflow);
+  console.log("[启动] 应用服务初始化完成");
 }
 app.use((error: Error & { status?: number }, _request: express.Request, response: express.Response, next: express.NextFunction) => {
   if (response.headersSent) return next(error);
@@ -127,19 +129,27 @@ app.use((error: Error & { status?: number }, _request: express.Request, response
   response.status(error.status ?? 500).json({ message: translateError(error) });
 });
 
+console.log("[启动] 正在启动本地 HTTP 服务…");
 const server = app.listen(0, "127.0.0.1");
 await once(server, "listening");
 const address = server.address();
 if (!address || typeof address === "string") throw new Error("无法获取本地服务端口");
 origin = `http://127.0.0.1:${address.port}`;
-if (toonflow) {
-  const { initializeMcpRuntime } = await import("@toonflow/server/mcp");
-  await initializeMcpRuntime(toonflow, origin, resolve(resources, fromSource ? "mcp/stdio.js" : "stdio.js"), undefined, { Cookie: `toonflowMobile=${token}` });
-  const automations = await import("@toonflow/server/agent/automations");
-  stopAutomations = automations.stopAutomations;
-  automations.startAutomations();
-}
 console.log(`TOONFLOW_MOBILE_URL=${origin}/?token=${token}`);
+if (toonflow) {
+  // ACT: MCP 与自动化不是页面首屏的必要条件；异步初始化，避免端口占用或后台异常拖住整次启动。
+  void (async () => {
+    try {
+      const { initializeMcpRuntime } = await import("@toonflow/server/mcp");
+      await initializeMcpRuntime(toonflow!, origin, resolve(resources, fromSource ? "mcp/stdio.js" : "stdio.js"), undefined, { Cookie: `toonflowMobile=${token}` });
+      const automations = await import("@toonflow/server/agent/automations");
+      stopAutomations = automations.stopAutomations;
+      automations.startAutomations();
+    } catch (error) {
+      console.error("[启动] 后台服务初始化失败", error);
+    }
+  })();
+}
 server.on("error", error => { console.error(error); process.exit(1); });
 process.once("SIGTERM", async () => {
   connection.stop();
