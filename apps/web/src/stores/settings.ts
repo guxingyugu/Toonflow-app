@@ -11,6 +11,7 @@ import { nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
 import type { ReasoningEfforts, ThinkingLevel } from "@toonflow/contracts/modelReasoning";
 import type { ProviderSources } from "@toonflow/contracts/channel";
 import http from "@/lib/http";
+import { isAutoVideoCapabilityFallback, videoCapabilitiesRevision } from "@/lib/modelAutoConfig";
 import { currentUser, publicWeb, site } from "@/stores/multiTenant";
 import "element-plus/es/components/message/style/css";
 
@@ -306,6 +307,7 @@ export async function loadSettings() {
   // 模型选择器显示读取进度和失败状态，首页只需等待用户设置。
   void refreshModelChoices().catch(() => {});
   void refreshToonflowProvider();
+  void refreshLegacyVideoCapabilities();
 }
 
 // 把 local 相对 synced 改过（含删掉）的键盖到 latest 上，其余键用 latest 的值。
@@ -482,6 +484,66 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
   });
   saveQueue = saving.then(() => {}, () => {});
   return saving;
+}
+
+// 旧版本给所有第三方视频模型补了 4 秒占位能力；启动后按供应商公开元数据刷新一次，避免已经添加的模型继续被锁在 4 秒。
+async function refreshLegacyVideoCapabilities() {
+  const currentRevision = typeof settings.value.videoCapabilitiesRevision === "number" ? settings.value.videoCapabilitiesRevision : 0;
+  if (currentRevision >= videoCapabilitiesRevision) return;
+  const targets = customProviders.value
+    .filter(provider => provider.id.toLowerCase() !== "toonflow" && provider.protocol !== "cli")
+    .map(provider => ({ provider, modelIds: new Set(provider.models.filter(isAutoVideoCapabilityFallback).map(model => model.id)) }))
+    .filter(target => target.modelIds.size > 0);
+  if (!targets.length) return;
+  let incomplete = false;
+  for (const target of targets) {
+    try {
+      const { data } = await axios.post<{
+        code: number;
+        data?: (Partial<CustomProviderModel> & { id?: string; type?: string })[];
+      }>(
+        "/api/providers/models",
+        { apiUrl: target.provider.apiUrl, protocol: target.provider.protocol, apiKey: target.provider.apiKey, headers: target.provider.headers },
+        { timeout: 30000 },
+      );
+      if (data.code !== 200 || !Array.isArray(data.data)) {
+        incomplete = true;
+        continue;
+      }
+      const detected = new Map<string, NonNullable<CustomProviderModel["durationResolutionMap"]>>();
+      for (const model of data.data) {
+        if (typeof model.id !== "string" || model.type !== "video" || !Array.isArray(model.durationResolutionMap) || !model.durationResolutionMap.length) continue;
+        detected.set(model.id, model.durationResolutionMap);
+      }
+      if (!detected.size) continue;
+      await saveSettings(current => {
+        const providers = current.customProviders;
+        if (!Array.isArray(providers)) return;
+        let changed = false;
+        const next = providers.map(item => {
+          const provider = item as CustomProvider | undefined;
+          if (!provider || provider.id !== target.provider.id || !Array.isArray(provider.models)) return item;
+          let providerChanged = false;
+          const models = provider.models.map(model => {
+            if (!target.modelIds.has(model.id) || !isAutoVideoCapabilityFallback(model)) return model;
+            const capabilities = detected.get(model.id);
+            if (!capabilities) return model;
+            changed = true;
+            providerChanged = true;
+            return { ...model, durationResolutionMap: capabilities };
+          });
+          return providerChanged ? { ...provider, models } : provider;
+        });
+        return changed ? { customProviders: next } : undefined;
+      });
+    } catch {
+      incomplete = true;
+    }
+  }
+  if (!incomplete) {
+    try { await saveSettings(() => ({ videoCapabilitiesRevision })); }
+    catch { /* 启动补全失败时保留标记，下次再试。 */ }
+  }
 }
 
 watch(settings, () => {

@@ -2,6 +2,7 @@ import type { CustomProviderModel } from "@/stores/settings";
 
 export type AutoModelType = "text" | "image" | "video" | "audio";
 export type AutoModelSuggestion = AutoModelType | "skip";
+export const videoCapabilitiesRevision = 1;
 
 // 与后端 /api/providers/models 的模型分类保持一致：后端未返回类型时按模型 ID 兜底。
 export function inferModelType(id: string): AutoModelSuggestion {
@@ -27,6 +28,14 @@ export function applyAutoCapabilities(model: CustomProviderModel) {
     const openAiTts = /(^|[-/])(tts-1|tts-1-hd|gpt-4o-mini-tts|gpt-4o-tts)([-/]|$)/i.test(model.id);
     model.voices = openAiTts ? [{ title: "alloy", voice: "alloy" }] : [{ title: "默认音色", voice: "" }];
   }
+}
+
+export function isAutoVideoCapabilityFallback(model: CustomProviderModel) {
+  if (model.type !== "video" || model.durationResolutionMap?.length !== 1) return false;
+  const row = model.durationResolutionMap[0]!;
+  return row.duration.length === 1 && row.duration[0] === 4
+    && row.resolution.length === 1 && row.resolution[0] === "720p"
+    && (!row.ratio?.length || (row.ratio.length === 1 && row.ratio[0] === "16:9"));
 }
 
 export function suggestProviderIdentity(apiUrl: string, existingIds: string[]) {

@@ -70,6 +70,91 @@ function inferTypeFromId(id: string): ModelSuggestion {
   return "text";
 }
 
+const fallbackMinDuration = 4;
+const maxSupportedDuration = 120;
+
+function videoDurations(text: string, modelId: string) {
+  const result = new Set<number>();
+  const addRange = (from: number, to = from) => {
+    const min = Math.max(1, Math.min(from, to));
+    const max = Math.min(maxSupportedDuration, Math.max(from, to));
+    if (!Number.isInteger(min) || !Number.isInteger(max) || min > max) return;
+    for (let duration = min; duration <= max; duration++) result.add(duration);
+  };
+  const value = text.replace(/\r?\n/g, " ");
+
+  // ACT: 明确标明“时长 / 直出 / 单段 / 固定...输出”的区间优先于描述其他限制时出现的秒数。
+  for (const match of value.matchAll(/(?:时长|生成时长|直出|单段|输出时长|固定[^。；\n]{0,16}?输出|固定输出)[^。；\n]{0,24}?(\d{1,3})\s*(?:秒|s)?\s*[-–—~～至到]\s*(\d{1,3})\s*(?:秒|s)/gi)) {
+    addRange(Number(match[1]), Number(match[2]));
+  }
+  if (result.size) return [...result].sort((left, right) => left - right);
+
+  // 离散时长列表，例如“支持 5/10/15 秒”。
+  for (const match of value.matchAll(/(?:时长|支持|可选|仅支持)[^。；\n]{0,20}?((?:\d{1,3}\s*(?:秒|s)?\s*[、,/，]\s*)+\d{1,3}\s*(?:秒|s))/gi)) {
+    for (const item of match[1]!.matchAll(/\d{1,3}/g)) addRange(Number(item[0]));
+  }
+  if (result.size) return [...result].sort((left, right) => left - right);
+
+  // 只写最大时长时，从常用的最短生成时长开始补齐；名称后缀如 -30s 也作为上限。
+  let maxDuration = 0;
+  for (const match of value.matchAll(/(?:最长(?:可)?(?:一次性)?(?:生成|支持|输出)?|支持最长|单段|长达|时长不超过)\s*[^。；\n\d]{0,12}?(\d{1,3})\s*(?:秒|s)/gi)) {
+    maxDuration = Math.max(maxDuration, Number(match[1]));
+  }
+  if (!maxDuration) {
+    for (const match of value.matchAll(/支持\s*(\d{1,3})\s*(?:秒|s)(?!\s*[-–—~～至到])/gi)) {
+      maxDuration = Math.max(maxDuration, Number(match[1]));
+    }
+  }
+  if (!maxDuration) {
+    const suffix = /(?:^|[-_])(\d{1,3})(?:s|sec)(?=$|[-_])/i.exec(modelId);
+    if (suffix) maxDuration = Number(suffix[1]);
+  }
+  if (maxDuration >= 1) addRange(Math.min(fallbackMinDuration, maxDuration), maxDuration);
+  if (result.size) return [...result].sort((left, right) => left - right);
+
+  // “即可生成 16 秒”这类明确只给出一个时长的表达。
+  const single = /(?:即可生成|可生成|生成)\s*(\d{1,3})\s*(?:秒|s)(?!\s*[-–—~～至到])/i.exec(value);
+  if (single) addRange(Number(single[1]));
+  return [...result].sort((left, right) => left - right);
+}
+
+function videoResolutions(text: string) {
+  const result = new Set<string>();
+  for (const match of text.matchAll(/(?<![a-z0-9])(\d{3,4}[pP]|[248][kK])(?![a-z0-9])/g)) {
+    const before = text.slice(Math.max(0, (match.index ?? 0) - 8), match.index ?? 0);
+    if (/不支持[^，。；\n]{0,6}$/.test(before)) continue;
+    result.add(match[1]!.toLowerCase());
+  }
+  return [...result];
+}
+
+function videoRatios(text: string) {
+  const result = new Set<string>();
+  for (const match of text.matchAll(/(?<!\d)([1-9]\d{0,3}):([1-9]\d{0,3})(?!\d)/g)) {
+    const index = match.index ?? 0;
+    const close = text.slice(Math.max(0, index - 120), Math.min(text.length, index + match[0].length + 120));
+    if (!/(?:比例|画幅|宽高比)/.test(close)) continue;
+    result.add(`${match[1]}:${match[2]}`);
+  }
+  return [...result];
+}
+
+function videoCapabilities(id: string, metadata?: ModelMetadata) {
+  if (!metadata) return {};
+  const text = `${metadata.tags}\n${metadata.description}`;
+  const durations = videoDurations(text, id);
+  if (!durations.length) return {};
+  const resolutions = videoResolutions(text);
+  const ratios = videoRatios(text);
+  return {
+    durationResolutionMap: [{
+      duration: durations,
+      resolution: resolutions.length ? resolutions : ["720p"],
+      ratio: ratios.length ? ratios : ["16:9"],
+    }],
+  };
+}
+
 function suggestModelType(id: string, metadata?: ModelMetadata): ModelSuggestion {
   if (metadata) {
     if (skipMetadata(metadata)) return "skip";
@@ -154,7 +239,9 @@ export async function fetchProviderModels({ apiUrl, protocol, apiKey, headers: c
   }
   const metadata = await metadataPromise;
   return [...models.values()].flatMap(model => {
-    const type = suggestModelType(model.id, metadata.get(model.id) ?? metadata.get(model.id.toLowerCase()));
-    return type === "skip" ? [] : [{ ...model, type }];
+    const modelMetadata = metadata.get(model.id) ?? metadata.get(model.id.toLowerCase());
+    const type = suggestModelType(model.id, modelMetadata);
+    if (type === "skip") return [];
+    return [{ ...model, type, ...(type === "video" ? videoCapabilities(model.id, modelMetadata) : {}) }];
   });
 }
