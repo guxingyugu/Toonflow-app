@@ -20,7 +20,7 @@
               <div v-else-if="!rows.length" class="mentionStatus" role="status">{{ emptyText }}</div>
               <div class="mentionRows" :style="{ height: `${listVirtualizer.getTotalSize()}px` }">
                 <button v-for="{ row, index, start } in visibleRows" :id="`${listId}-${index}`" :key="`${row.kind}-${row.id}`" class="mentionItem" :style="{ transform: `translateY(${start}px)` }" :class="{ active: index === activeIndex, unavailable: !row.available, checked: row.kind === 'output' && selectedOutputs.includes(row.id) }" type="button" role="option" :aria-selected="row.kind === 'output' ? selectedOutputs.includes(row.id) : index === activeIndex" :aria-disabled="!row.available || selecting" :aria-posinset="index + 1" :aria-setsize="rows.length" :title="row.name" @mouseenter="activeIndex = index" @mousedown.prevent @click="chooseRow(row)">
-                  <mentionThumbnail :thumbnail="row.thumbnail" :directory="directory" :globalAsset="row.kind === 'file'"><component :is="row.kind === 'canvas' ? IconVector : row.kind === 'directory' ? IconFolder : row.dataType === 'image' || row.dataType === 'mask' ? IconPhoto : row.dataType === 'video' ? IconVideo : row.dataType === 'audio' ? IconMusic : row.dataType ? IconFileText : IconBox" :size="18" /></mentionThumbnail>
+                  <mentionThumbnail :thumbnail="row.thumbnail" :directory="directory" :globalAsset="row.kind === 'file' || row.kind === 'character'"><component :is="row.kind === 'canvas' ? IconVector : row.kind === 'directory' ? IconFolder : row.kind === 'character' ? IconUsers : row.dataType === 'image' || row.dataType === 'mask' ? IconPhoto : row.dataType === 'video' ? IconVideo : row.dataType === 'audio' ? IconMusic : row.dataType ? IconFileText : IconBox" :size="18" /></mentionThumbnail>
                   <span class="mentionContent"><span class="mentionName">{{ row.name }}</span><span v-if="row.description" class="mentionDescription">{{ row.description }}</span></span>
                   <span v-if="!row.available || row.kind === 'node' && !row.outputCount" class="mentionState">{{ row.kind === 'file' ? '不支持' : '暂无输出' }}</span>
                   <span v-else-if="row.kind === 'output'" class="mentionCheck" :class="{ selected: selectedOutputs.includes(row.id) }"><icon-check v-if="selectedOutputs.includes(row.id)" :size="12" /></span>
@@ -44,23 +44,24 @@ import { translate } from "@toonflow/i18n/vue";
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch, type CSSProperties } from "vue";
 import { ClickOutside as vClickOutside, type ScrollbarInstance } from "element-plus";
 import { useVirtualizer } from "@tanstack/vue-virtual";
-import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconFolder, IconVector, IconVideo, IconMusic, IconPhoto, IconSearch, IconX } from "@tabler/icons-vue";
+import { IconAt, IconBox, IconCheck, IconChevronLeft, IconChevronRight, IconFileText, IconFolder, IconUsers, IconVector, IconVideo, IconMusic, IconPhoto, IconSearch, IconX } from "@tabler/icons-vue";
 import type { AgentMention } from "@toonflow/contracts/agent/types";
 import { mentionAssetType } from "@toonflow/contracts/agent/mentionSources";
 import { useMentionSources, type MentionAsset, type MentionNode, type MentionOutput } from "./mentionSources";
 import mentionThumbnail from "./mentionThumbnail.vue";
 import { publicWeb } from "@/stores/multiTenant";
 import { titleBarHeight } from "@/lib/platform";
+import { characterCoverAsset, characterDescription, characterMention, characters, loadCharacters } from "@/lib/characters";
 
 const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
 const emit = defineEmits<{ select: [mentions: AgentMention[]]; dismiss: []; open: [] }>();
 const sources = useMentionSources(() => props.directory);
 const listId = useId();
-const scopes = [{ id: "current", get name() { return translate("当前画布"); } }, { id: "other", get name() { return translate("其他画布"); } }, { id: "assets", get name() { return translate("全局素材"); } }] as const;
+const scopes = [{ id: "current", get name() { return translate("当前画布"); } }, { id: "other", get name() { return translate("其他画布"); } }, { id: "assets", get name() { return translate("全局素材"); } }, { id: "characters", get name() { return translate("角色库"); } }] as const;
 type MentionScope = typeof scopes[number]["id"];
-// 全局素材库是所有账号共用的目录，多租户下对话里不能引用，所以不显示这个范围。
-const visibleScopes = computed(() => scopes.filter(item => item.id !== "assets" || !publicWeb.value));
-type MentionRow = { id: string; name: string; kind: "canvas" | "node" | "output" | "file" | "directory"; available: boolean; description: string; dataType?: string; thumbnail?: { url: string; mimeType: string }; outputCount: number };
+// 全局素材库和角色库是单机功能，多租户下对话里不能引用，所以不显示这些范围。
+const visibleScopes = computed(() => scopes.filter(item => (item.id !== "assets" && item.id !== "characters") || !publicWeb.value));
+type MentionRow = { id: string; name: string; kind: "canvas" | "node" | "output" | "file" | "directory" | "character"; available: boolean; description: string; dataType?: string; thumbnail?: { url: string; mimeType: string }; outputCount: number };
 const typeLabels: Record<string, string> = { STRING: "文本", INT: "整数", FLOAT: "数字", BOOLEAN: "布尔值", IMAGE: "图片", MASK: "遮罩", VIDEO: "视频", AUDIO: "音频", FILE: "文件" };
 const scope = ref<MentionScope>("current");
 const buttonVisible = ref(false);
@@ -90,9 +91,14 @@ const listingCanvases = computed(() => scope.value === "other" && !selectedCanva
 const searchText = computed(() => search.value.trim().toLocaleLowerCase());
 const filteredCanvases = computed(() => canvases.value.filter(item => item.id !== (props.currentCanvasId ?? sources.currentCanvasId()) && `${item.name} ${item.id}`.toLocaleLowerCase().includes(searchText.value)));
 const filteredOutputs = computed(() => outputs.value.filter(item => `${item.name} ${item.preview}`.toLocaleLowerCase().includes(searchText.value)));
+const filteredCharacters = computed(() => characters.value.filter(item => `${item.name} ${item.category} ${item.description} ${item.prompt}`.toLocaleLowerCase().includes(searchText.value)));
 const rows = computed<MentionRow[]>(() => {
   if (listingCanvases.value) return filteredCanvases.value.map(item => ({ ...item, kind: "canvas", available: true, description: translate("画布"), outputCount: 0 }));
   if (selectedNode.value) return filteredOutputs.value.map(item => ({ ...item, kind: "output", dataType: item.dataType.toLocaleLowerCase(), description: typeLabels[item.dataType] ?? translate("数据"), outputCount: 0 }));
+  if (scope.value === "characters") return filteredCharacters.value.map(item => {
+    const cover = characterCoverAsset(item);
+    return { id: item.id, name: item.name, kind: "character", available: true, description: [item.category, characterDescription(item)].filter(Boolean).join(" · "), thumbnail: cover ? { url: cover.path, mimeType: cover.mimeType } : undefined, outputCount: 0 };
+  });
   if (scope.value === "assets") return assets.value.map(item => ({ ...item, id: item.path, kind: item.type, available: item.type === "directory" || !!item.dataType, dataType: item.dataType?.toLocaleLowerCase(),
     thumbnail: ["IMAGE", "MASK", "VIDEO"].includes(item.dataType ?? "") ? { url: item.path, mimeType: mentionAssetType(item.path).mimeType } : undefined,
     description: item.type === "directory" ? translate("文件夹") : typeLabels[item.dataType ?? ""] ?? translate("文件"), outputCount: 0 }));
@@ -109,8 +115,8 @@ const listVirtualizer = useVirtualizer<HTMLDivElement, HTMLButtonElement>(comput
 const visibleRows = computed(() => listVirtualizer.value.getVirtualItems().map(item => ({ row: rows.value[item.index]!, index: item.index, start: item.start })));
 const hasMore = computed(() => !listingCanvases.value && !selectedNode.value && !!nextCursor.value);
 const breadcrumb = computed(() => selectedNode.value ? [selectedCanvas.value?.name ?? translate("当前画布"), selectedNode.value.name].join(" / ") : selectedCanvas.value?.name ?? assetPath.value);
-const searchPlaceholder = computed(() => selectedNode.value ? "搜索该节点的输出" : listingCanvases.value ? "搜索其他画布" : scope.value === "assets" ? "搜索素材" : "搜索节点名称或 ID");
-const emptyText = computed(() => scope.value === "current" && !canvasId.value ? translate("打开画布后即可提及节点输出") : search.value ? translate("没有找到匹配的内容") : selectedNode.value ? translate("该节点暂无可用输出") : listingCanvases.value ? translate("暂无其他画布") : scope.value === "assets" ? translate("暂无素材") : translate("当前画布暂无节点"));
+const searchPlaceholder = computed(() => selectedNode.value ? "搜索该节点的输出" : listingCanvases.value ? "搜索其他画布" : scope.value === "assets" ? "搜索素材" : scope.value === "characters" ? "搜索角色名称、分类或介绍" : "搜索节点名称或 ID");
+const emptyText = computed(() => scope.value === "current" && !canvasId.value ? translate("打开画布后即可提及节点输出") : search.value ? translate("没有找到匹配的内容") : selectedNode.value ? translate("该节点暂无可用输出") : listingCanvases.value ? translate("暂无其他画布") : scope.value === "assets" ? translate("暂无素材") : scope.value === "characters" ? translate("角色库暂无角色") : translate("当前画布暂无节点"));
 let requestController: AbortController | undefined;
 let selectionController: AbortController | undefined;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -149,7 +155,11 @@ async function loadList(append = false) {
   loading.value = true;
   loadError.value = "";
   try {
-    if (listingCanvases.value) {
+    if (scope.value === "characters") {
+      await loadCharacters();
+      if (controller.signal.aborted) return;
+      nextCursor.value = undefined;
+    } else if (listingCanvases.value) {
       const result = await sources.canvases(controller.signal);
       if (controller.signal.aborted) return;
       canvases.value = result;
@@ -209,6 +219,13 @@ async function chooseRow(row: MentionRow) {
   if (row.kind === "node" && row.outputCount > 1) {
     selectedNode.value = nodes.value.find(item => item.id === row.id);
     search.value = "";
+    return;
+  }
+  if (row.kind === "character") {
+    const character = characters.value.find(item => item.id === row.id);
+    if (!character) return;
+    emit("select", [characterMention(character)]);
+    closeMenu();
     return;
   }
   const controller = new AbortController();

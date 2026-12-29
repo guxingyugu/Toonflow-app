@@ -111,6 +111,7 @@ import { generalSettings } from "@/stores/settings";
 import extensionMenu from "@/pages/workspace/components/extensionMenu.vue";
 import { nodeTarget, type WorkspaceTarget } from "@/pages/workspace/tenantTarget";
 import { filterNodeMenu, resolveNodeMenu } from "@toonflow/contracts/nodeMenu";
+import type { CharacterEntry } from "@/lib/characters";
 import { getSelectionConnections } from "../selectionConnections";
 import { getSelectionRoots, getSelectionTree } from "../selectionNodes";
 import { canConnectNode, mountRemoteNode } from "../useDeferredNodes";
@@ -132,9 +133,13 @@ import {
   IconLayoutRows,
   IconLayoutGrid,
   IconLayoutDashboard,
+  IconUsers,
+  IconUser,
 } from "@tabler/icons-vue";
 
-const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory } = defineProps<{
+const { remoteNodes = [], target, disabled = false, pasteNode, uploadFiles, saveSelection, canUndo = false, canRedo = false, selectionBusy = false, canCopyAssets, batchHistory, characters = [], importCharacter } = defineProps<{
+  characters?: CharacterEntry[];
+  importCharacter?: (characterId: string, position: { x: number; y: number }) => Promise<void>;
   target?: WorkspaceTarget;
   remoteNodes?: { type: string; label: string }[];
   disabled?: boolean;
@@ -224,9 +229,29 @@ const menuItems = computed(() => filterNodeMenu(
 ));
 
 const nodeIcons = computed(() => new Map(filteredNodes.value.map(node => [node.type, node.icon])));
-const creationMenu = computed<CascadeMenuItem[]>(() => [...menuItems.value, {
-  id: "upload", label: translate("上传"), type: "upload", icon: IconUpload, disabled: !uploadFiles, divided: true,
-}]);
+const characterMenu = computed<CascadeMenuItem[]>(() => [...characters]
+  .sort((left, right) => (left.category || "未分类").localeCompare(right.category || "未分类", "zh-CN") || left.name.localeCompare(right.name, "zh-CN"))
+  .map(character => ({
+    id: `character-${character.id}`,
+    label: character.name,
+    note: character.category || "未分类",
+    type: `character:${character.id}`,
+    icon: IconUser,
+  })));
+const creationMenu = computed<CascadeMenuItem[]>(() => [
+  ...menuItems.value,
+  ...(importCharacter ? [{
+    id: "characters",
+    label: "导入角色",
+    icon: IconUsers,
+    divided: true,
+    disabled: !characterMenu.value.length,
+    children: characterMenu.value.length ? characterMenu.value : [{ id: "charactersEmpty", label: "暂无角色", disabled: true }],
+  } satisfies CascadeMenuItem] : []),
+  {
+    id: "upload", label: translate("上传"), type: "upload", icon: IconUpload, disabled: !uploadFiles, divided: true,
+  },
+]);
 
 async function onMenuVisibleChange(visible: boolean) {
   menuVisible.value = visible;
@@ -376,6 +401,13 @@ async function handleCommand(command: unknown) {
 }
 
 async function runCommand(command: unknown) {
+  if (typeof command === "string" && command.startsWith("character:")) {
+    const characterId = command.slice("character:".length);
+    if (!importCharacter || !characters.some(character => character.id === characterId)) return;
+    menu.value?.handleClose();
+    await importCharacter(characterId, { ...nodePosition });
+    return;
+  }
   if (command === "horizontal" || command === "vertical" || command === "grid") {
     if (!canArrangeSelection.value) return;
     await arrangeSelection(flow, selectedNodes.value, command);

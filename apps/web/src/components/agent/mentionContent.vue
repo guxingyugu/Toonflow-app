@@ -45,8 +45,9 @@ const textValue = computed(() => {
 });
 
 function sourceLabel(mention: AgentMention) {
-  return mention.source.kind === "asset" ? t`全局素材 / ${mention.source.path}`
-    : `${[mention.source.canvasName, mention.source.nodeName, mention.source.outputName].filter(Boolean).join(" / ")}（${mention.source.nodeId}）`;
+  if (mention.source.kind === "asset") return t`全局素材 / ${mention.source.path}`;
+  if (mention.source.kind === "character") return t`角色库 / ${mention.label}`;
+  return `${[mention.source.canvasName, mention.source.nodeName, mention.source.outputName].filter(Boolean).join(" / ")}（${mention.source.nodeId}）`;
 }
 
 function preview(id: string) {

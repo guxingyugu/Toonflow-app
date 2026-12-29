@@ -1,8 +1,20 @@
 import axios from "axios";
 import { computed, ref } from "vue";
+import type { AgentMention } from "@toonflow/contracts/agent/types";
 
 export type CharacterAsset = { name: string; path: string; mimeType: string };
-export type CharacterEntry = { id: string; name: string; description: string; images: CharacterAsset[]; voices: CharacterAsset[] };
+export type CharacterEntry = {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  prompt: string;
+  cover?: string;
+  introVoice?: string;
+  introVoiceText?: string;
+  images: CharacterAsset[];
+  voices: CharacterAsset[];
+};
 export type CharacterMention = {
   id: string;
   ownerId: string;
@@ -12,6 +24,13 @@ export type CharacterMention = {
   media: { url: string; mimeType: string };
   avatar?: string;
   description: string;
+};
+export type CharacterAudioModel = {
+  providerId: string;
+  providerLabel: string;
+  modelId: string;
+  label: string;
+  voices: { title: string; voice: string }[];
 };
 
 const charactersDirectory = "characters";
@@ -25,13 +44,17 @@ const audioExtensions: Record<string, string> = {
 };
 const maxFiles = { image: 20, audio: 5 } as const;
 const maxFileBytes = 50 * 1024 * 1024;
-export const characterFileAccept = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/opus,audio/aac,audio/flac";
 
 export const characters = ref<CharacterEntry[]>([]);
 export const charactersLoading = ref(false);
 export const charactersError = ref("");
 export const charactersLoaded = ref(false);
+export const characterAudioModels = ref<CharacterAudioModel[]>([]);
+export const characterAudioModelsLoading = ref(false);
+export const characterAudioModelsError = ref("");
+export const characterAudioModelsLoaded = ref(false);
 let loadRequest: Promise<CharacterEntry[]> | undefined;
+let audioModelsRequest: Promise<CharacterAudioModel[]> | undefined;
 
 export function assetUrl(path: string) {
   return `/api/assets/read?path=${encodeURIComponent(path)}`;
@@ -41,10 +64,60 @@ export function characterAssetLabel(name: string) {
   return name.replace(/-[0-9a-f]{8}(\.[a-z0-9]+)$/i, "$1");
 }
 
+export function characterCover(character: Pick<CharacterEntry, "cover" | "images">) {
+  return character.cover || character.images[0]?.path;
+}
+
+export function characterCoverAsset(character: Pick<CharacterEntry, "cover" | "images">) {
+  const cover = characterCover(character);
+  return cover ? character.images.find(asset => asset.path === cover) : undefined;
+}
+
+export function characterPromptText(character: Pick<CharacterEntry, "prompt" | "description">) {
+  return (character.prompt ?? "").trim() || (character.description ?? "").trim();
+}
+
+export function characterDescription(character: Pick<CharacterEntry, "description" | "prompt">) {
+  return (character.description ?? "").trim() || (character.prompt ?? "").trim();
+}
+
+export function characterIntroText(character: Pick<CharacterEntry, "name" | "description" | "prompt">) {
+  const introduction = (character.description ?? "").trim() || (character.prompt ?? "").trim();
+  return `我是${(character.name ?? "").trim()}。${introduction}`;
+}
+
+export function sortedCharacterVoices(character: Pick<CharacterEntry, "voices" | "introVoice">) {
+  return character.introVoice
+    ? [...character.voices].sort((left, right) => Number(right.path === character.introVoice) - Number(left.path === character.introVoice))
+    : character.voices;
+}
+
 export function characterErrorMessage(error: unknown, fallback: string) {
   return axios.isAxiosError<{ message?: string }>(error)
     ? error.response?.data?.message || error.message || fallback
     : error instanceof Error ? error.message || fallback : fallback;
+}
+
+export function characterMention(character: CharacterEntry): AgentMention {
+  const cover = characterCoverAsset(character);
+  return {
+    id: crypto.randomUUID(),
+    label: character.name,
+    source: { kind: "character", characterId: character.id },
+    dataType: "CHARACTER",
+    value: {
+      id: character.id,
+      name: character.name,
+      category: character.category,
+      description: character.description,
+      prompt: character.prompt,
+      promptText: characterPromptText(character),
+      introVoiceText: character.introVoiceText,
+      ...(cover ? { cover: { url: cover.path, mimeType: cover.mimeType } } : {}),
+      images: character.images.map(asset => ({ name: asset.name, path: asset.path, mimeType: asset.mimeType })),
+      voices: sortedCharacterVoices(character).map(asset => ({ name: asset.name, path: asset.path, mimeType: asset.mimeType })),
+    },
+  };
 }
 
 export async function loadCharacters(force = false) {
@@ -69,7 +142,32 @@ export async function loadCharacters(force = false) {
   return loadRequest;
 }
 
-export async function saveCharacter(input: { id?: string; name: string; description?: string }) {
+export async function loadCharacterAudioModels(force = false) {
+  if (audioModelsRequest) return audioModelsRequest;
+  if (characterAudioModelsLoaded.value && !force) return characterAudioModels.value;
+  characterAudioModelsLoading.value = true;
+  characterAudioModelsError.value = "";
+  audioModelsRequest = axios.get<{ code: number; data?: { providerId: string; providerLabel: string; modelId: string; label: string; type?: string; voices?: { title: string; voice: string }[] }[]; message?: string }>("/api/ai/media/models", {
+    headers: { "Cache-Control": "no-cache" },
+  }).then(({ data }) => {
+    if (data.code !== 200 || !Array.isArray(data.data)) throw new Error(data.message || "读取语音模型失败");
+    characterAudioModels.value = data.data.filter(model => model.type === "audio").map(model => ({
+      providerId: model.providerId, providerLabel: model.providerLabel, modelId: model.modelId, label: model.label,
+      voices: Array.isArray(model.voices) ? model.voices : [],
+    }));
+    characterAudioModelsLoaded.value = true;
+    return characterAudioModels.value;
+  }).catch((error) => {
+    characterAudioModelsError.value = characterErrorMessage(error, "读取语音模型失败");
+    throw error;
+  }).finally(() => {
+    characterAudioModelsLoading.value = false;
+    audioModelsRequest = undefined;
+  });
+  return audioModelsRequest;
+}
+
+export async function saveCharacter(input: { id?: string; name: string; category?: string; description?: string; prompt?: string; cover?: string }) {
   const { data } = await axios.post<{ code: number; data?: CharacterEntry; message?: string }>("/api/characters/save", input);
   if (data.code !== 200 || !data.data) throw new Error(data.message || "保存角色失败");
   await loadCharacters(true);
@@ -79,6 +177,13 @@ export async function saveCharacter(input: { id?: string; name: string; descript
 export async function removeCharacter(id: string) {
   await axios.delete("/api/characters/remove", { data: { id } });
   await loadCharacters(true);
+}
+
+export async function generateCharacterVoice(id: string, input: { providerId: string; modelId: string; voice?: string }) {
+  const { data } = await axios.post<{ code: number; data?: CharacterEntry; message?: string }>("/api/characters/voice", { id, ...input }, { timeout: 300000 });
+  if (data.code !== 200 || !data.data) throw new Error(data.message || "合成角色语音失败");
+  await loadCharacters(true);
+  return data.data;
 }
 
 function fileExtension(file: File, kind: "image" | "audio") {
@@ -139,15 +244,15 @@ export const characterMentions = computed<CharacterMention[]>(() => characters.v
     dataType: "IMAGE" as const,
     media: { url: asset.path, mimeType: asset.mimeType },
     avatar: assetUrl(asset.path),
-    description: character.description,
+    description: characterPromptText(character),
   })),
-  ...character.voices.map(asset => ({
+  ...sortedCharacterVoices(character).map(asset => ({
     id: asset.path,
     ownerId: character.id,
     ownerName: character.name,
     name: `${character.name} · ${characterAssetLabel(asset.name)}`,
     dataType: "AUDIO" as const,
     media: { url: asset.path, mimeType: asset.mimeType },
-    description: character.description,
+    description: characterPromptText(character),
   })),
 ]));

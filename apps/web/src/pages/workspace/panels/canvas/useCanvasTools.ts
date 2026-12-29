@@ -11,7 +11,10 @@ import { confirmPluginInstall } from "@/lib/pluginInstallConfirmation";
 import { openPluginUploadKey } from "@/components/settings/panels/pluginMarket/marketUpload";
 import { useWorkspaceProject } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
+import { publicWeb } from "@/stores/multiTenant";
+import { characterPromptText, loadCharacters } from "@/lib/characters";
 import { arrangeCanvas } from "./arrangeCanvas";
+import { importCharacterNodes } from "./characterImport";
 import { canConnectNode, mountRemoteNode } from "./useDeferredNodes";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
 
@@ -73,6 +76,13 @@ export function useCanvasTools(options: {
     return { x: Math.round(position.x / x) * x, y: Math.round(position.y / y) * y };
   }
 
+  function nextCharacterPosition() {
+    const nodes = options.nodes.value;
+    if (!nodes.length) return { x: 0, y: 0 };
+    const right = Math.max(...nodes.map(node => node.position.x + (node.dimensions?.width ?? 0)));
+    return { x: right + 120, y: Math.min(...nodes.map(node => node.position.y)) };
+  }
+
   return { createCanvasContext, getNodeRevision: () => nodeRevision };
 
   function createCanvasContext(id: string, canvasSignal: AbortSignal, workspaceSignal: AbortSignal): CanvasContext {
@@ -115,7 +125,7 @@ export function useCanvasTools(options: {
             id = options.getCanvasBinding().id;
             const result = await execute(request, executionSignal, id);
             executionSignal.throwIfAborted();
-            if (!isCanvasRead(request.name) && !["selectNodes", "transcribeAudio", "developPlugin"].includes(request.name)) await options.flushSave();
+            if (!isCanvasRead(request.name) && !["selectNodes", "transcribeAudio", "developPlugin", "listCharacters"].includes(request.name)) await options.flushSave();
             executionSignal.throwIfAborted();
             return result;
           });
@@ -164,7 +174,7 @@ export function useCanvasTools(options: {
     // 画布延后挂载的节点先全部挂上：Agent 看到的节点函数、做的复制和删除都要用节点自己的组件。
     await mountPendingNodes(flow);
     signal.throwIfAborted();
-    if (!canvasId && !["getCanvas", "addCanvas", "switchCanvas", "developPlugin"].includes(request.name)) throw new Error("请先选择画布");
+    if (!canvasId && !["getCanvas", "addCanvas", "switchCanvas", "developPlugin", "listCharacters"].includes(request.name)) throw new Error("请先选择画布");
     if (isCanvasRead(request.name)) {
       await nextTick();
       signal.throwIfAborted();
@@ -212,6 +222,22 @@ export function useCanvasTools(options: {
           URL.revokeObjectURL(url);
         }
       }
+      case "listCharacters": {
+        if (publicWeb.value) throw new Error("角色库仅在单机模式可用");
+        const args = canvasSchemas.listCharacters.parse(request.args);
+        const list = await loadCharacters(true);
+        signal.throwIfAborted();
+        const query = args.query?.trim().toLocaleLowerCase() ?? "";
+        const category = args.category?.trim().toLocaleLowerCase() ?? "";
+        const matched = list.filter(character => (!query || `${character.name} ${character.category} ${character.description} ${character.prompt}`.toLocaleLowerCase().includes(query))
+          && (!category || character.category.trim().toLocaleLowerCase() === category));
+        const characters = matched.slice(0, args.limit).map(character => ({
+          id: character.id, name: character.name, category: character.category, description: character.description,
+          prompt: character.prompt, promptText: characterPromptText(character), introVoiceText: character.introVoiceText,
+          imageCount: character.images.length, voiceCount: character.voices.length, hasIntroVoice: !!character.introVoice,
+        }));
+        return { total: list.length, matched: matched.length, characters, truncated: matched.length > characters.length };
+      }
       case "addCanvas": {
         const { name } = canvasSchemas.addCanvas.parse(request.args);
         return options.menu().addCanvas(name, signal);
@@ -238,6 +264,21 @@ export function useCanvasTools(options: {
         await mountRemoteNode(flow, flow.findNode(id));
         signal.throwIfAborted();
         return nodeInfo(id);
+      }
+      case "importCharacter": {
+        if (publicWeb.value) throw new Error("角色库仅在单机模式可用");
+        const args = canvasSchemas.importCharacter.parse(request.args);
+        const directory = project.value?.directory;
+        if (!directory) throw new Error("请先选择工作目录");
+        const list = await loadCharacters(true);
+        const character = list.find(item => item.id === args.characterId);
+        if (!character) throw new Error("角色不存在或已被删除");
+        const nodeIds = await importCharacterNodes(character, nodePosition(args.position ?? nextCharacterPosition()), {
+          directory, availableNodes: options.availableNodes.value, signal, flow,
+        });
+        if (!nodeIds.length) throw new Error(signal.aborted ? "角色导入已取消" : "角色素材导入失败");
+        await nextTick();
+        return { character: { id: character.id, name: character.name }, nodeIds, nodeCount: nodeIds.length };
       }
       case "deleteNodes": {
         const { nodeIds } = canvasSchemas.deleteNodes.parse(request.args);

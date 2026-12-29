@@ -100,6 +100,8 @@
         :disabled="!active || settingsVisible || !project?.directory || !canvasReady"
         :pasteNode="pasteClipboardNode"
         :uploadFiles="canvasId && project?.directory ? selectFiles : undefined"
+        :characters="characters"
+        :importCharacter="publicWeb ? undefined : importCharacterToCanvas"
         :saveSelection="publicWeb ? undefined : saveSelectionToAssets"
         :canUndo="canUndo"
         :canRedo="canRedo"
@@ -189,7 +191,7 @@ import { useCanvasHistory } from "./useCanvasHistory";
 import { useCanvasCollab } from "./useCanvasCollab";
 import { canConnectNode, copyNodeData, isNodeReady, mountRemoteNode, useDeferredNodes } from "./useDeferredNodes";
 import { useMediaToolResults } from "./useMediaToolResults";
-import { characterMentions, loadCharacters } from "@/lib/characters";
+import { characterMentions, characters, loadCharacters } from "@/lib/characters";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
 import { remapNodeReferences } from "./canvasFiles";
 import { clipboardFilesSupported, readClipboardFiles, readClipboardText, writeClipboardFiles, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
@@ -222,6 +224,7 @@ import { getShortcutBindings, shortcutLabel, shortcutMatches, shortcutPressed } 
 import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 import anonymousData from "@/lib/anonymousData";
 import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
+import { importCharacterNodes } from "./characterImport";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
@@ -904,6 +907,17 @@ async function addNodeAtPointer() {
   // 找位置时可能平移了视口，期间切走了就不再打开。
   if (!props.active || props.settingsVisible || !canvasReady.value) return;
   void nodeMenuRef.value?.openMenu(new MouseEvent("contextmenu", { clientX: position.x, clientY: position.y }), true);
+}
+
+async function importCharacterToCanvas(characterId: string, position: XYPosition) {
+  const directory = project.value?.directory;
+  if (!directory || !canvasId.value) throw new Error("请先打开画布");
+  const character = characters.value.find(item => item.id === characterId);
+  if (!character) throw new Error("角色不存在或已被删除");
+  const ids = await importCharacterNodes(character, position, {
+    directory, availableNodes: availableNodes.value, signal: canvasController.signal, flow,
+  });
+  if (ids.length) ElMessage.success(`已导入角色「${character.name}」`);
 }
 
 // 画布扣掉压在上面的面板后剩下的矩形，四周再留 16px。面板由工作区提供（对话面板、右上角搜索、底部工具条），

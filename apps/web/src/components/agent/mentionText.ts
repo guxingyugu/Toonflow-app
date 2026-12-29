@@ -2,10 +2,19 @@ import type { AgentMention } from "@toonflow/contracts/agent/types";
 import { translate } from "@toonflow/i18n/vue";
 
 export function mentionName(mention: AgentMention) {
-  return `${mention.source.kind === "asset" ? translate("全局素材") : mention.source.canvasName} / ${mention.label}`;
+  const sourceName = mention.source.kind === "asset" ? translate("全局素材")
+    : mention.source.kind === "character" ? translate("角色库") : mention.source.canvasName;
+  return `${sourceName} / ${mention.label}`;
 }
 
 export function mentionThumbnailProps(mention: AgentMention) {
+  if (mention.source.kind === "character") {
+    const cover = (mention.value as { cover?: { url?: unknown; mimeType?: unknown } } | null)?.cover;
+    return {
+      thumbnail: typeof cover?.url === "string" && typeof cover.mimeType === "string" ? { url: cover.url, mimeType: cover.mimeType } : undefined,
+      globalAsset: true,
+    };
+  }
   const value = mention.value as { url?: unknown; mimeType?: unknown } | null;
   return {
     thumbnail: ["IMAGE", "MASK", "VIDEO"].includes(mention.dataType) && typeof value?.url === "string" && typeof value.mimeType === "string"
