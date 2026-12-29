@@ -579,16 +579,6 @@ async function videoCatalog(context: OpenAiContext, provider: ConfiguredMediaPro
   }
 }
 
-function videoCatalogRoute(entry: Record<string, unknown>) {
-  const routes = Array.isArray(entry.routes) ? entry.routes.map(record) : [];
-  const route = routes.find(item => item.default === true) ?? (routes.length === 1 ? routes[0] : undefined);
-  if (!route) return undefined;
-  const spec = record(route.request_spec);
-  const examples = record(spec.examples);
-  if (!Object.keys(examples).length) return undefined;
-  return { spec, examples };
-}
-
 function videoCatalogMode(request: VideoRequest, spec: Record<string, unknown>, examples: Record<string, unknown>) {
   const capabilityModes = record(spec.capabilities).modes;
   const modes = Array.isArray(capabilityModes) ? capabilityModes.filter((item): item is string => typeof item === "string") : [];
@@ -611,6 +601,66 @@ function videoCatalogMode(request: VideoRequest, spec: Record<string, unknown>, 
   }
   if (available("multi_reference")) return "multi_reference";
   if (images.length === 1 && !videos.length && !audios.length && available("single_image")) return "single_image";
+  return undefined;
+}
+
+function videoCatalogSupports(request: VideoRequest, spec: Record<string, unknown>, mode: string) {
+  const capabilities = record(spec.capabilities);
+  const rules = { ...capabilities, ...record(record(capabilities.constraints)[mode]) };
+  const durations = Array.isArray(rules.durations_with_video) && request.videos?.length ? rules.durations_with_video : rules.durations;
+  if (request.duration != null && Array.isArray(durations) && durations.length
+    && !durations.includes(request.duration) && !durations.includes(-1)) return false;
+  const resolutions = Array.isArray(rules.resolutions) ? rules.resolutions.filter((item): item is string => typeof item === "string").map(item => item.toLowerCase()) : [];
+  if (request.resolution && resolutions.length && !resolutions.includes(request.resolution.toLowerCase())) return false;
+  const ratios = Array.isArray(rules.aspect_ratios) ? rules.aspect_ratios.filter((item): item is string => typeof item === "string") : [];
+  if (request.ratio && ratios.length && !ratios.includes(request.ratio)) return false;
+  const frames = Number(Boolean(request.firstFrame)) + Number(Boolean(request.lastFrame));
+  const images = (request.images?.length ?? 0) + frames;
+  const videos = request.videos?.length ?? 0;
+  const audios = request.audios?.length ?? 0;
+  if (audios && rules.audio_requires_image_or_video && !images && !videos) return false;
+  if (videos && images > Number(rules.max_images_with_video ?? Number.POSITIVE_INFINITY)) return false;
+  for (const [kind, count] of [["images", images], ["videos", videos], ["audios", audios]] as const) {
+    const min = rules[`min_${kind}`];
+    const max = rules[`max_${kind}`];
+    if (typeof min === "number" && count < min) return false;
+    if (typeof max === "number" && count > max) return false;
+  }
+  const references = images + videos + audios;
+  if (typeof rules.min_references === "number" && references < rules.min_references) return false;
+  if (typeof rules.max_total_references === "number" && references > rules.max_total_references) return false;
+  const audioModes = Array.isArray(rules.audio_modes_with_video) && request.videos?.length ? rules.audio_modes_with_video : rules.audio_modes;
+  if (typeof request.generateAudio === "boolean" && Array.isArray(audioModes) && audioModes.length) {
+    if (request.generateAudio && !audioModes.includes("on")) return false;
+    if (!request.generateAudio && !audioModes.includes("off") && !audioModes.includes("default")) return false;
+  }
+  return true;
+}
+
+function selectVideoCatalog(request: VideoRequest, entry: Record<string, unknown>) {
+  const directSpec = record(entry.request_spec);
+  const routes = Array.isArray(entry.routes) ? entry.routes.map(record)
+    : Object.keys(record(directSpec.examples)).length ? [{ default: true, request_spec: directSpec }] : [];
+  if (!routes.length) return undefined;
+  const defaultRoute = routes.find(route => route.default === true) ?? (routes.length === 1 ? routes[0] : undefined);
+  const groupRoutes = routes
+    .filter(route => route !== defaultRoute && route.kind === "group" && typeof route.group === "string" && route.group)
+    .map((route, index) => ({ route, index, ratio: Number(route.group_ratio) }))
+    .sort((left, right) => {
+      const both = Number.isFinite(left.ratio) && Number.isFinite(right.ratio);
+      return (both ? left.ratio - right.ratio : 0) || left.index - right.index;
+    })
+    .map(item => item.route);
+  for (const route of [...(defaultRoute ? [defaultRoute] : []), ...groupRoutes]) {
+    const spec = record(route.request_spec);
+    const examples = record(spec.examples);
+    if (!Object.keys(examples).length) continue;
+    const mode = videoCatalogMode(request, spec, examples);
+    if (!mode || !videoCatalogSupports(request, spec, mode)) continue;
+    const group = route !== defaultRoute && typeof route.group === "string" && route.group ? route.group : undefined;
+    if (route !== defaultRoute && !group) continue;
+    return { spec, examples, mode, group };
+  }
   return undefined;
 }
 
@@ -718,13 +768,19 @@ async function waitForCatalogVideo(context: OpenAiContext, provider: ConfiguredM
 async function generateCatalogVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, request: VideoRequest): Promise<MediaAsset[] | undefined> {
   const catalog = await videoCatalog(context, provider);
   if (!catalog) return undefined;
-  const entry = catalog.map(record).find(item => item.id === request.model && (item.type === "video" || item.type === undefined));
+  const entry = catalog.map(record).find(item => String(item.id ?? "").toLowerCase() === request.model.toLowerCase()
+    && (item.type === undefined || String(item.type).toLowerCase() === "video"));
   if (!entry) return undefined;
-  const route = videoCatalogRoute(entry);
-  if (!route) return undefined;
-  const mode = videoCatalogMode(request, route.spec, route.examples);
-  if (!mode) return undefined;
-  const example = record(route.examples[mode]);
+  const selected = selectVideoCatalog(request, entry);
+  if (!selected) {
+    const images = request.images ?? [];
+    if (request.lastFrame || request.videos?.length || request.audios?.length || images.length > 1) {
+      throw new Error("当前 API Key 的可用线路不支持该视频生成模式或参考素材组合，请检查令牌分组后再试");
+    }
+    return undefined;
+  }
+  const { spec, examples, mode, group } = selected;
+  const example = record(examples[mode]);
   if (textField(example, ["method"]).toUpperCase() !== "POST" || !textField(example, ["content_type"]).toLowerCase().startsWith("application/json") || !example.body) {
     return undefined;
   }
@@ -763,13 +819,14 @@ async function generateCatalogVideo(context: OpenAiContext, provider: Configured
     });
   }
   const target = providerUrl(base, textField(example, ["path"]));
+  if (group) target.searchParams.set("group", group);
   const response = await context.tool.fetch(target.href, {
     method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(renderCatalogBody(example.body, variables)),
   });
   if (!response.ok) throw await responseError(response);
   const payload = unwrap(await response.json());
   const jobId = textField(payload, ["id", "task_id", "taskId"]);
-  const query = record(route.spec.query);
+  const query = record(spec.query);
   const queryPath = textField(query, ["path"]);
   const contentPath = textField(query, ["content_path"]);
   const status = textField(payload, ["status", "state"]).toLowerCase();
