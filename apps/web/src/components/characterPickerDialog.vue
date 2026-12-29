@@ -32,6 +32,11 @@
               </el-select>
             </el-form-item>
           </div>
+          <el-form-item label="角色标签（二级分类）">
+            <el-select v-model="form.tags" class="tagSelect" multiple filterable allow-create default-first-option clearable placeholder="输入或选择角色标签，例如：公主、暗线、配角" :disabled="!!busy">
+              <el-option v-for="tag in tagOptions" :key="tag" :label="tag" :value="tag" />
+            </el-select>
+          </el-form-item>
           <el-form-item label="角色介绍（个人背景）">
             <el-input v-model="form.description" type="textarea" :rows="3" maxlength="2000" show-word-limit resize="vertical" placeholder="外貌、身份、性格、背景等" :disabled="!!busy" />
           </el-form-item>
@@ -96,13 +101,15 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   "update:visible": [visible: boolean];
   select: [character: CharacterEntry];
-  create: [draft: { name: string; category: string; description: string; prompt: string }];
+  create: [draft: { name: string; category: string; description: string; prompt: string; tags: string[] }];
 }>();
 const mode = ref<"create" | "existing">("existing");
-const form = reactive({ name: "", category: "", description: "", prompt: "" });
+const form = reactive({ name: "", category: "", tags: [] as string[], description: "", prompt: "" });
 const modeOptions = [{ label: "新建角色", value: "create" }, { label: "添加到已有角色", value: "existing" }];
 const busy = computed(() => !!props.busyId || props.creating);
 const categoryOptions = computed(() => [...new Set(props.characters.map(character => character.category.trim()).filter(Boolean))]
+  .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })));
+const tagOptions = computed(() => [...new Set(props.characters.flatMap(character => character.tags ?? []))]
   .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })));
 const autoHint = computed(() => props.suggestedPrompt.trim() || props.suggestedDescription.trim()
   ? "已根据来源自动填入角色名称、角色介绍（个人背景）和角色提示词，可修改后创建。"
@@ -112,6 +119,7 @@ function resetForm() {
   mode.value = props.defaultMode;
   form.name = props.suggestedName.slice(0, 40);
   form.category = "";
+  form.tags = [];
   form.description = props.suggestedDescription.slice(0, 2000);
   form.prompt = props.suggestedPrompt.slice(0, 4000);
 }
@@ -127,7 +135,7 @@ function selectCharacter(character: CharacterEntry) {
 
 function submitCreate() {
   if (busy.value || !form.name.trim()) return;
-  emit("create", { name: form.name.trim(), category: form.category.trim(), description: form.description.trim(), prompt: form.prompt.trim() });
+  emit("create", { name: form.name.trim(), category: form.category.trim(), tags: [...form.tags], description: form.description.trim(), prompt: form.prompt.trim() });
 }
 </script>
 
@@ -143,6 +151,7 @@ function submitCreate() {
 .autoHint { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; }
 .createForm { :deep(.el-form-item) { margin-bottom: 12px; } :deep(.el-form-item__label) { padding-bottom: 4px; font-weight: 500; } }
 .formRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; .categorySelect { width: 100%; } }
+.tagSelect { width: 100%; }
 .characterList { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; padding-right: 4px; }
 .characterItem {
   display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: var(--el-border-radius-base); background: transparent; color: var(--el-text-color-primary); font: inherit; text-align: left; cursor: pointer;

@@ -14,6 +14,7 @@ await createToolConfig({
 连线前核对输出端口、输入端口及类型兼容性；节点位置使用画布坐标，合理留出内容和连线空间。已有节点能够复用时不要重复创建。
 deleteNodes、moveNodes、renameNodes、connectNodes、deleteEdges 均一次接受多个目标，涉及多个节点或连线时合并为一次调用，不要逐个单独调用；任一目标校验失败则整体不生效，需按返回的错误修正后重新提交整批。
 角色库：需要角色素材时，先 listCharacters 按名称、分类或介绍搜索角色，再用 importCharacter 将角色提示词、全部参考图和语音一键导入目标画布；聊天中角色库引用快照的 characterId 可直接用于 importCharacter。
+需要新建角色时直接调用 createCharacter，写入名称、分类、角色标签（二级分类）、角色介绍（个人背景）和角色提示词，并可附带全局素材库路径的参考图、音频；无需让用户手动到角色库页面填写。创建后再按需调用 importCharacter 导入画布。
 依赖前一步结果的操作须等待完成；不同画布的独立操作可以并行，同一画布按调用顺序执行。用 getCanvasNodes/getCanvasEdges 只核对受影响节点、连接和业务输出；节点函数不存在或画布离线时说明具体问题。`,
   configRules: [],
   components: Object.fromEntries([

@@ -286,7 +286,7 @@ async function addAssetToCharacter(character: CharacterEntry) {
   }
 }
 
-async function createCharacterFromAsset(draft: { name: string; category: string; description: string; prompt: string }) {
+async function createCharacterFromAsset(draft: { name: string; category: string; description: string; prompt: string; tags: string[] }) {
   const asset = characterAsset.value;
   if (!asset || characterCreating.value || characterBusyId.value) return;
   characterCreating.value = true;

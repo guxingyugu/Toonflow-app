@@ -997,7 +997,7 @@ async function addNodeMediaToCharacter(character: CharacterEntry) {
   }
 }
 
-async function createCharacterFromNode(draft: { name: string; category: string; description: string; prompt: string }) {
+async function createCharacterFromNode(draft: { name: string; category: string; description: string; prompt: string; tags: string[] }) {
   const request = characterUploadRequest.value;
   if (!request || characterUploadCreating.value || characterUploadBusyId.value) return;
   characterUploadCreating.value = true;

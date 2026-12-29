@@ -8,6 +8,7 @@ export type CharacterEntry = {
   id: string;
   name: string;
   category: string;
+  tags: string[];
   description: string;
   prompt: string;
   cover?: string;
@@ -115,10 +116,11 @@ export function characterMention(character: CharacterEntry): AgentMention {
     source: { kind: "character", characterId: character.id },
     dataType: "CHARACTER",
     value: {
-      id: character.id,
-      name: character.name,
-      category: character.category,
-      description: character.description,
+   id: character.id,
+   name: character.name,
+   category: character.category,
+   tags: character.tags ?? [],
+   description: character.description,
       prompt: character.prompt,
       promptText: characterPromptText(character),
       introVoiceText: character.introVoiceText,
@@ -176,7 +178,7 @@ export async function loadCharacterAudioModels(force = false) {
   return audioModelsRequest;
 }
 
-export async function saveCharacter(input: { id?: string; name: string; category?: string; description?: string; prompt?: string; cover?: string }) {
+export async function saveCharacter(input: { id?: string; name: string; category?: string; tags?: string[]; description?: string; prompt?: string; cover?: string }) {
   const { data } = await axios.post<{ code: number; data?: CharacterEntry; message?: string }>("/api/characters/save", input);
   if (data.code !== 200 || !data.data) throw new Error(data.message || "保存角色失败");
   await loadCharacters(true);

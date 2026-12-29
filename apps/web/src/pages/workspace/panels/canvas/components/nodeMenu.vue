@@ -229,15 +229,47 @@ const menuItems = computed(() => filterNodeMenu(
 ));
 
 const nodeIcons = computed(() => new Map(filteredNodes.value.map(node => [node.type, node.icon])));
-const characterMenu = computed<CascadeMenuItem[]>(() => [...characters]
-  .sort((left, right) => (left.category || "未分类").localeCompare(right.category || "未分类", "zh-CN") || left.name.localeCompare(right.name, "zh-CN"))
-  .map(character => ({
-    id: `character-${character.id}`,
-    label: character.name,
-    note: character.category || "未分类",
-    type: `character:${character.id}`,
-    icon: IconUser,
-  })));
+function characterMenuItem(character: CharacterEntry): CascadeMenuItem {
+  return { id: `character-${character.id}`, label: character.name, type: `character:${character.id}`, icon: IconUser };
+}
+const characterMenu = computed<CascadeMenuItem[]>(() => {
+  const categoryGroups = new Map<string, CharacterEntry[]>();
+  for (const character of [...characters].sort((left, right) => left.name.localeCompare(right.name, "zh-CN", { numeric: true }))) {
+    const category = character.category.trim() || "未分类";
+    const list = categoryGroups.get(category) ?? [];
+    list.push(character);
+    categoryGroups.set(category, list);
+  }
+  return [...categoryGroups]
+    .sort(([left], [right]) => left.localeCompare(right, "zh-CN", { numeric: true }))
+    .map(([category, list]) => {
+      const tagGroups = new Map<string, CharacterEntry[]>();
+      const untagged: CharacterEntry[] = [];
+      for (const character of list) {
+        const tags = [...new Set((character.tags ?? []).map(tag => tag.trim()).filter(Boolean))];
+        if (!tags.length) {
+          untagged.push(character);
+          continue;
+        }
+        for (const tag of tags) {
+          const entries = tagGroups.get(tag) ?? [];
+          entries.push(character);
+          tagGroups.set(tag, entries);
+        }
+      }
+      const children: CascadeMenuItem[] = tagGroups.size
+        ? [
+            ...[...tagGroups].sort(([left], [right]) => left.localeCompare(right, "zh-CN", { numeric: true })).map(([tag, entries]) => ({
+              id: `character-tag-${category}-${tag}`,
+              label: tag,
+              children: entries.map(characterMenuItem),
+            })),
+            ...(untagged.length ? [{ id: `character-tag-${category}-untagged`, label: "无标签", children: untagged.map(characterMenuItem) }] : []),
+          ]
+        : list.map(characterMenuItem);
+      return { id: `character-category-${category}`, label: category, children };
+    });
+});
 const creationMenu = computed<CascadeMenuItem[]>(() => [
   ...menuItems.value,
   ...(importCharacter ? [{

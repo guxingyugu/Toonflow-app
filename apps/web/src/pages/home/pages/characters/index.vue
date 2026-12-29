@@ -16,6 +16,10 @@
     <div v-if="categoryFilters.length > 1" class="categoryFilters" role="group" aria-label="角色分类">
       <button v-for="item in categoryFilters" :key="item.value" class="categoryChip" :class="{ active: categoryFilter === item.value }" type="button" :aria-pressed="categoryFilter === item.value" @click="categoryFilter = item.value">{{ item.label }}</button>
     </div>
+    <div v-if="showTagFilters" class="categoryFilters tagFilters" role="group" aria-label="角色标签">
+      <span class="tagFilterLabel">标签</span>
+      <button v-for="item in tagFilters" :key="item.value" class="categoryChip" :class="{ active: tagFilter === item.value }" type="button" :aria-pressed="tagFilter === item.value" @click="tagFilter = item.value">{{ item.label }}</button>
+    </div>
 
     <el-alert v-if="charactersError" class="loadError" type="error" :closable="false" showIcon :title="charactersError">
       <template #default>
@@ -46,6 +50,9 @@
             <span class="categoryTag" :title="character.category || '未分类'">{{ character.category || "未分类" }}</span>
           </div>
           <p class="characterDescription" :title="character.description || character.prompt">{{ cardDescription(character) }}</p>
+          <div v-if="character.tags?.length" class="characterTags">
+            <span v-for="tag in character.tags" :key="tag" class="characterTag" :title="tag">{{ tag }}</span>
+          </div>
           <div class="characterMeta">
             <span><icon-photo :size="14" aria-hidden="true" />{{ character.images.length }} 张参考图</span>
             <span><icon-microphone :size="14" aria-hidden="true" />{{ character.voices.length ? `${character.voices.length} 条语音` : "暂无语音" }}</span>
@@ -109,6 +116,11 @@
                   </el-select>
                 </el-form-item>
               </div>
+              <el-form-item label="角色标签（二级分类）">
+                <el-select v-model="form.tags" class="tagSelect" multiple filterable allow-create default-first-option clearable placeholder="输入或选择角色标签，例如：公主、暗线、配角" :disabled="busy">
+                  <el-option v-for="tag in tagOptions" :key="tag" :label="tag" :value="tag" />
+                </el-select>
+              </el-form-item>
               <el-form-item label="角色介绍（个人信息）">
                 <el-input v-model="form.description" type="textarea" :rows="3" maxlength="2000" show-word-limit resize="vertical" placeholder="外貌、身份、性格、背景等；用于资料卡展示和自我介绍语音。" :disabled="busy" />
               </el-form-item>
@@ -199,6 +211,7 @@ import assetLibrary from "@/pages/workspace/panels/canvas/components/assetLibrar
 const props = defineProps<{ active: boolean }>();
 const searchQuery = ref("");
 const categoryFilter = ref("__all__");
+const tagFilter = ref("__all__");
 const editorVisible = ref(false);
 const editingId = ref<string>();
 const saving = ref(false);
@@ -215,7 +228,7 @@ const voiceModelKey = ref("");
 const voiceId = ref("");
 const playingIntroId = ref("");
 let introAudio: HTMLAudioElement | undefined;
-const form = reactive({ name: "", category: "", description: "", prompt: "" });
+const form = reactive({ name: "", category: "", tags: [] as string[], description: "", prompt: "" });
 const editingCharacter = computed(() => characters.value.find(character => character.id === editingId.value));
 const busy = computed(() => saving.value || !!uploading.value || synthesizing.value || updatingCover.value || assetImporting.value);
 const imageAssetAccept = "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif";
@@ -224,21 +237,36 @@ const assetPickerAccept = computed(() => assetPickerKind.value === "image" ? ima
 const librarySelectionOrder = computed(() => new Map(libraryPicked.value.map((asset, index) => [asset.path, index + 1])));
 const categoryOptions = computed(() => [...new Set(characters.value.map(character => character.category.trim()).filter(Boolean))]
   .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })));
+const tagOptions = computed(() => [...new Set(characters.value.flatMap(character => character.tags ?? []))]
+  .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true })));
+function matchesCategory(character: CharacterEntry) {
+  const category = character.category.trim();
+  return categoryFilter.value === "__all__"
+    || (categoryFilter.value === "__uncategorized__" ? !category : category === categoryFilter.value);
+}
 const categoryFilters = computed(() => {
   const categories = characters.value.map(character => character.category.trim());
   const filters = [{ value: "__all__", label: "全部" }, ...categoryOptions.value.map(category => ({ value: category, label: category }))];
   if (categories.some(category => !category)) filters.push({ value: "__uncategorized__", label: "未分类" });
   return filters;
 });
+const tagFilters = computed(() => {
+  const pool = characters.value.filter(matchesCategory);
+  const tags = [...new Set(pool.flatMap(character => character.tags ?? []))]
+    .sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true }));
+  const filters = [{ value: "__all__", label: "全部" }, ...tags.map(tag => ({ value: tag, label: tag }))];
+  if (pool.some(character => !(character.tags?.length))) filters.push({ value: "__untagged__", label: "无标签" });
+  return filters;
+});
+const showTagFilters = computed(() => tagFilters.value.some(item => item.value !== "__all__" && item.value !== "__untagged__"));
 const filteredCharacters = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase();
   return characters.value.filter(character => {
-    const category = character.category.trim();
-    const matchCategory = categoryFilter.value === "__all__"
-      || (categoryFilter.value === "__uncategorized__" ? !category : category === categoryFilter.value);
-    if (!matchCategory) return false;
+    if (!matchesCategory(character)) return false;
+    const tags = character.tags ?? [];
+    if (tagFilter.value !== "__all__" && (tagFilter.value === "__untagged__" ? tags.length > 0 : !tags.includes(tagFilter.value))) return false;
     if (!query) return true;
-    return `${character.name} ${character.category} ${character.description} ${character.prompt}`.toLocaleLowerCase().includes(query);
+    return `${character.name} ${character.category} ${tags.join(" ")} ${character.description} ${character.prompt}`.toLocaleLowerCase().includes(query);
   });
 });
 const mainImagePath = computed(() => editingCharacter.value ? characterCover(editingCharacter.value) : undefined);
@@ -265,6 +293,9 @@ watch(() => props.active, active => {
 }, { immediate: true });
 watch(categoryFilters, filters => {
   if (!filters.some(item => item.value === categoryFilter.value)) categoryFilter.value = "__all__";
+});
+watch(tagFilters, filters => {
+  if (!filters.some(item => item.value === tagFilter.value)) tagFilter.value = "__all__";
 });
 watch(characterAudioModels, models => {
   if (!models.length) {
@@ -312,6 +343,7 @@ function openCreate() {
   editingId.value = undefined;
   form.name = "";
   form.category = "";
+  form.tags = [];
   form.description = "";
   form.prompt = "";
   editorVisible.value = true;
@@ -322,6 +354,7 @@ function openEdit(character: CharacterEntry) {
   editingId.value = character.id;
   form.name = character.name;
   form.category = character.category;
+  form.tags = [...(character.tags ?? [])];
   form.description = character.description;
   form.prompt = character.prompt;
   editorVisible.value = true;
@@ -332,6 +365,7 @@ function resetEditor() {
   editingId.value = undefined;
   form.name = "";
   form.category = "";
+  form.tags = [];
   form.description = "";
   form.prompt = "";
   uploading.value = "";
@@ -357,11 +391,12 @@ async function saveForm() {
   try {
     const created = !editingId.value;
     const saved = await saveCharacter({
-      id: editingId.value, name: form.name, category: form.category ?? "",
+      id: editingId.value, name: form.name, category: form.category ?? "", tags: [...form.tags],
       description: form.description, prompt: form.prompt,
     });
     form.name = saved.name;
     form.category = saved.category;
+    form.tags = [...(saved.tags ?? [])];
     form.description = saved.description;
     form.prompt = saved.prompt;
     if (created) {
@@ -504,11 +539,12 @@ async function synthesizeVoice() {
   synthesizing.value = true;
   try {
     const saved = await saveCharacter({
-      id: character.id, name: form.name, category: form.category ?? "",
+      id: character.id, name: form.name, category: form.category ?? "", tags: [...form.tags],
       description: form.description, prompt: form.prompt,
     });
     form.name = saved.name;
     form.category = saved.category;
+    form.tags = [...(saved.tags ?? [])];
     form.description = saved.description;
     form.prompt = saved.prompt;
     await generateCharacterVoice(saved.id, {
@@ -609,6 +645,10 @@ async function toggleIntro(character: CharacterEntry) {
   }
 }
 
+.categoryFilters + .tagFilters { margin-top: -8px; }
+.tagFilters { align-items: center; }
+.tagFilterLabel { padding-left: 2px; color: var(--el-text-color-secondary); font-size: 12px; }
+
 .loadError { margin-bottom: 16px; }
 
 .stateBox,
@@ -681,6 +721,8 @@ async function toggleIntro(character: CharacterEntry) {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
+  .characterTags { display: flex; flex-wrap: wrap; gap: 4px; margin: -2px 0 6px; }
+  .characterTag { max-width: 100%; overflow: hidden; padding: 0 6px; border-radius: 4px; background: var(--el-color-primary-light-9); color: var(--el-color-primary); font-size: 11px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
   .characterMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; color: var(--el-text-color-secondary); font-size: 12px; }
   .characterMeta > span { display: inline-flex; align-items: center; gap: 4px; }
   .introButton {
@@ -711,6 +753,7 @@ async function toggleIntro(character: CharacterEntry) {
 .infoColumn { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .characterForm { :deep(.el-form-item__label) { padding-bottom: 4px; font-weight: 500; } :deep(.el-form-item) { margin-bottom: 14px; } }
 .formRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; .categorySelect { width: 100%; } }
+.tagSelect { width: 100%; }
 .voiceSection {
   .sectionHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
   .sectionText { display: flex; flex-direction: column; gap: 3px; min-width: 0; strong { font-size: 14px; } span { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; } }

@@ -22,9 +22,10 @@ const audioExtensions: Record<string, string> = {
   "audio/ogg": "ogg", "audio/opus": "opus", "audio/wav": "wav",
 };
 const metadataSchema = z.object({
-  version: z.union([z.literal(1), z.literal(2)]).optional(),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   name: z.string().trim().min(1).max(40),
   category: z.string().max(30).optional(),
+  tags: z.array(z.string().max(20)).max(12).optional(),
   description: z.string().max(2000).optional(),
   prompt: z.string().max(4000).optional(),
   cover: z.string().max(4096).optional(),
@@ -36,6 +37,7 @@ export type CharacterEntry = {
   id: string;
   name: string;
   category: string;
+  tags: string[];
   description: string;
   prompt: string;
   cover?: string;
@@ -44,8 +46,8 @@ export type CharacterEntry = {
   images: CharacterAsset[];
   voices: CharacterAsset[];
 };
-export type CharacterInput = { id?: string; name: string; category?: string; description?: string; prompt?: string; cover?: string };
-type CharacterMetadata = { name: string; category: string; description: string; prompt: string; cover?: string; introVoice?: string; introVoiceText?: string };
+export type CharacterInput = { id?: string; name: string; category?: string; tags?: string[]; description?: string; prompt?: string; cover?: string };
+type CharacterMetadata = { name: string; category: string; tags: string[]; description: string; prompt: string; cover?: string; introVoice?: string; introVoiceText?: string };
 
 function invalid(message: string, status = 400) {
   return Object.assign(new Error(message), { status });
@@ -75,6 +77,14 @@ function normalizeCategory(value: string) {
   if (category.length > 30) throw invalid("角色分类不能超过 30 个字符");
   if (/[\u0000-\u001f\u007f]/.test(category)) throw invalid("角色分类不能包含控制字符");
   return category;
+}
+
+function normalizeTags(values: string[]) {
+  const tags = [...new Set(values.map(value => value.trim()).filter(Boolean))];
+  if (tags.length > 12) throw invalid("角色标签最多 12 个");
+  if (tags.some(tag => tag.length > 20)) throw invalid("单个角色标签不能超过 20 个字符");
+  if (tags.some(tag => /[\u0000-\u001f\u007f]/.test(tag))) throw invalid("角色标签不能包含控制字符");
+  return tags;
 }
 
 function normalizeDescription(value: string) {
@@ -109,6 +119,7 @@ async function readMetadata(root: string, id: string): Promise<CharacterMetadata
     return {
       name: parsed.data.name,
       category: (parsed.data.category ?? "").trim(),
+      tags: [...new Set((parsed.data.tags ?? []).map(tag => tag.trim()).filter(Boolean))],
       description: (parsed.data.description ?? "").trim(),
       prompt: (parsed.data.prompt ?? "").trim(),
       ...(parsed.data.cover ? { cover: parsed.data.cover } : {}),
@@ -123,7 +134,7 @@ async function readMetadata(root: string, id: string): Promise<CharacterMetadata
 
 function writeMetadata(root: string, id: string, metadata: CharacterMetadata) {
   const payload = {
-    version: 2, name: metadata.name, category: metadata.category, description: metadata.description, prompt: metadata.prompt,
+    version: 3, name: metadata.name, category: metadata.category, tags: metadata.tags, description: metadata.description, prompt: metadata.prompt,
     ...(metadata.cover ? { cover: metadata.cover } : {}),
     ...(metadata.introVoice ? { introVoice: metadata.introVoice } : {}),
     ...(metadata.introVoiceText ? { introVoiceText: metadata.introVoiceText } : {}),
@@ -161,7 +172,7 @@ async function listEntries(root: string) {
     const cover = meta.cover && images.some(asset => asset.path === meta.cover) ? meta.cover : images[0]?.path;
     const introVoice = meta.introVoice && voices.some(asset => asset.path === meta.introVoice) ? meta.introVoice : undefined;
     characters.push({
-      id: entry.name, name: meta.name, category: meta.category, description: meta.description, prompt: meta.prompt,
+      id: entry.name, name: meta.name, category: meta.category, tags: meta.tags, description: meta.description, prompt: meta.prompt,
       ...(cover ? { cover } : {}),
       ...(introVoice ? { introVoice, ...(meta.introVoiceText ? { introVoiceText: meta.introVoiceText } : {}) } : {}),
       images, voices,
@@ -188,6 +199,7 @@ export async function saveCharacter(input: CharacterInput) {
     const metadata: CharacterMetadata = {
       name,
       category: input.category === undefined ? current.category : normalizeCategory(input.category),
+      tags: input.tags === undefined ? current.tags : normalizeTags(input.tags),
       description: input.description === undefined ? current.description : normalizeDescription(input.description),
       prompt: input.prompt === undefined ? current.prompt : normalizePrompt(input.prompt),
       cover: input.cover === undefined ? current.cover : normalizeCover(input.cover, id),
@@ -202,7 +214,7 @@ export async function saveCharacter(input: CharacterInput) {
   const id = randomUUID();
   const directory = join(root, id);
   const metadata = {
-    name, category: normalizeCategory(input.category ?? ""), description: normalizeDescription(input.description ?? ""), prompt: normalizePrompt(input.prompt ?? ""),
+    name, category: normalizeCategory(input.category ?? ""), tags: normalizeTags(input.tags ?? []), description: normalizeDescription(input.description ?? ""), prompt: normalizePrompt(input.prompt ?? ""),
   };
   await mkdir(join(directory, "images"), { recursive: true });
   await mkdir(join(directory, "voices"), { recursive: true });

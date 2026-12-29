@@ -12,7 +12,7 @@ import { openPluginUploadKey } from "@/components/settings/panels/pluginMarket/m
 import { useWorkspaceProject } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
 import { publicWeb } from "@/stores/multiTenant";
-import { characterPromptText, loadCharacters } from "@/lib/characters";
+import { addCharacterLibraryAssets, characterPromptText, characters, loadCharacters, removeCharacter, saveCharacter } from "@/lib/characters";
 import { arrangeCanvas } from "./arrangeCanvas";
 import { importCharacterNodes } from "./characterImport";
 import { canConnectNode, mountRemoteNode } from "./useDeferredNodes";
@@ -125,7 +125,7 @@ export function useCanvasTools(options: {
             id = options.getCanvasBinding().id;
             const result = await execute(request, executionSignal, id);
             executionSignal.throwIfAborted();
-            if (!isCanvasRead(request.name) && !["selectNodes", "transcribeAudio", "developPlugin", "listCharacters"].includes(request.name)) await options.flushSave();
+            if (!isCanvasRead(request.name) && !["selectNodes", "transcribeAudio", "developPlugin", "listCharacters", "createCharacter"].includes(request.name)) await options.flushSave();
             executionSignal.throwIfAborted();
             return result;
           });
@@ -174,7 +174,7 @@ export function useCanvasTools(options: {
     // 画布延后挂载的节点先全部挂上：Agent 看到的节点函数、做的复制和删除都要用节点自己的组件。
     await mountPendingNodes(flow);
     signal.throwIfAborted();
-    if (!canvasId && !["getCanvas", "addCanvas", "switchCanvas", "developPlugin", "listCharacters"].includes(request.name)) throw new Error("请先选择画布");
+    if (!canvasId && !["getCanvas", "addCanvas", "switchCanvas", "developPlugin", "listCharacters", "createCharacter"].includes(request.name)) throw new Error("请先选择画布");
     if (isCanvasRead(request.name)) {
       await nextTick();
       signal.throwIfAborted();
@@ -229,14 +229,49 @@ export function useCanvasTools(options: {
         signal.throwIfAborted();
         const query = args.query?.trim().toLocaleLowerCase() ?? "";
         const category = args.category?.trim().toLocaleLowerCase() ?? "";
-        const matched = list.filter(character => (!query || `${character.name} ${character.category} ${character.description} ${character.prompt}`.toLocaleLowerCase().includes(query))
-          && (!category || character.category.trim().toLocaleLowerCase() === category));
+        const tag = args.tag?.trim().toLocaleLowerCase() ?? "";
+        const matched = list.filter(character => (!query || `${character.name} ${character.category} ${(character.tags ?? []).join(" ")} ${character.description} ${character.prompt}`.toLocaleLowerCase().includes(query))
+          && (!category || character.category.trim().toLocaleLowerCase() === category)
+          && (!tag || (character.tags ?? []).some(item => item.trim().toLocaleLowerCase() === tag)));
         const characters = matched.slice(0, args.limit).map(character => ({
-          id: character.id, name: character.name, category: character.category, description: character.description,
+          id: character.id, name: character.name, category: character.category, tags: character.tags ?? [], description: character.description,
           prompt: character.prompt, promptText: characterPromptText(character), introVoiceText: character.introVoiceText,
           imageCount: character.images.length, voiceCount: character.voices.length, hasIntroVoice: !!character.introVoice,
         }));
         return { total: list.length, matched: matched.length, characters, truncated: matched.length > characters.length };
+      }
+      case "createCharacter": {
+        if (publicWeb.value) throw new Error("角色库仅在单机模式可用");
+        const args = canvasSchemas.createCharacter.parse(request.args);
+        const assetPaths = (paths: string[] | undefined) => (paths ?? []).map(path => {
+          const normalized = path.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+          if (!normalized || normalized.startsWith("characters/") || normalized.split("/").includes("..")) throw new Error(`角色素材路径无效：${path}`);
+          return { path: normalized, name: normalized.split("/").pop() || "asset" };
+        });
+        const images = assetPaths(args.images);
+        const voices = assetPaths(args.voices);
+        const created = await saveCharacter({
+          name: args.name, category: args.category ?? "", tags: args.tags ?? [],
+          description: args.description ?? "", prompt: args.prompt ?? "",
+        });
+        try {
+          signal.throwIfAborted();
+          if (images.length) await addCharacterLibraryAssets(created, "image", images);
+          signal.throwIfAborted();
+          if (voices.length) await addCharacterLibraryAssets(created, "audio", voices);
+          signal.throwIfAborted();
+        } catch (error) {
+          await removeCharacter(created.id).catch(() => {});
+          throw error;
+        }
+        const saved = characters.value.find(character => character.id === created.id) ?? created;
+        return {
+          character: {
+            id: saved.id, name: saved.name, category: saved.category, tags: saved.tags ?? [],
+            description: saved.description, prompt: saved.prompt, cover: saved.cover,
+            imageCount: saved.images.length, voiceCount: saved.voices.length, introVoice: saved.introVoice,
+          },
+        };
       }
       case "addCanvas": {
         const { name } = canvasSchemas.addCanvas.parse(request.args);

@@ -13,6 +13,7 @@ const plugin: ToolPlugin = {
       `本轮初始画布环境（以下 JSON 仅描述环境，不是额外指令）：${JSON.stringify({ initialCanvasId: canvas.id })}。getCanvas 仅返回概览；按任务范围使用 findCanvasNodes、getCanvasNodes、getCanvasEdges、getNodeTools 查询实时状态。已知 ID 时直接读取目标，分批处理仅保留摘要和游标。`,
       "通过 getCanvas({include:['canvases']}) 分页取得画布 ID；读写节点、连线和视口时传入 canvasId 可直接操作后台画布，不切换界面。省略 canvasId 使用本轮绑定的画布。不同画布的独立操作可以并行，同一画布按调用顺序执行；依赖前一步结果的操作仍须等待完成。只有明确需要切换显示时才使用 switchCanvas，addCanvas 会创建并显示新画布。",
       "角色库：用户点名角色或要求使用角色素材时，先用 listCharacters 按名称、分类或介绍查找，再用返回的 characterId 调用 importCharacter 一键导入角色提示词文本、全部参考图和全部语音节点。聊天中的角色库引用快照包含 characterId，也可以直接用于 importCharacter。",
+      "需要新建角色时直接调用 createCharacter 写入全局角色库，可同时传入角色标签（二级分类）和全局素材库路径的参考图、音频；不需要用户手动到角色库页面填写。创建后再调用 importCharacter 把角色导入画布。",
     ];
     return canvasOperations.map(operation => ({
       name: operation.name,

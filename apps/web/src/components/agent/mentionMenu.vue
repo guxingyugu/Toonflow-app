@@ -91,13 +91,13 @@ const listingCanvases = computed(() => scope.value === "other" && !selectedCanva
 const searchText = computed(() => search.value.trim().toLocaleLowerCase());
 const filteredCanvases = computed(() => canvases.value.filter(item => item.id !== (props.currentCanvasId ?? sources.currentCanvasId()) && `${item.name} ${item.id}`.toLocaleLowerCase().includes(searchText.value)));
 const filteredOutputs = computed(() => outputs.value.filter(item => `${item.name} ${item.preview}`.toLocaleLowerCase().includes(searchText.value)));
-const filteredCharacters = computed(() => characters.value.filter(item => `${item.name} ${item.category} ${item.description} ${item.prompt}`.toLocaleLowerCase().includes(searchText.value)));
+const filteredCharacters = computed(() => characters.value.filter(item => `${item.name} ${item.category} ${(item.tags ?? []).join(" ")} ${item.description} ${item.prompt}`.toLocaleLowerCase().includes(searchText.value)));
 const rows = computed<MentionRow[]>(() => {
   if (listingCanvases.value) return filteredCanvases.value.map(item => ({ ...item, kind: "canvas", available: true, description: translate("画布"), outputCount: 0 }));
   if (selectedNode.value) return filteredOutputs.value.map(item => ({ ...item, kind: "output", dataType: item.dataType.toLocaleLowerCase(), description: typeLabels[item.dataType] ?? translate("数据"), outputCount: 0 }));
   if (scope.value === "characters") return filteredCharacters.value.map(item => {
     const cover = characterCoverAsset(item);
-    return { id: item.id, name: item.name, kind: "character", available: true, description: [item.category, characterDescription(item)].filter(Boolean).join(" · "), thumbnail: cover ? { url: cover.path, mimeType: cover.mimeType } : undefined, outputCount: 0 };
+    return { id: item.id, name: item.name, kind: "character", available: true, description: [item.category, ...(item.tags ?? []), characterDescription(item)].filter(Boolean).join(" · "), thumbnail: cover ? { url: cover.path, mimeType: cover.mimeType } : undefined, outputCount: 0 };
   });
   if (scope.value === "assets") return assets.value.map(item => ({ ...item, id: item.path, kind: item.type, available: item.type === "directory" || !!item.dataType, dataType: item.dataType?.toLocaleLowerCase(),
     thumbnail: ["IMAGE", "MASK", "VIDEO"].includes(item.dataType ?? "") ? { url: item.path, mimeType: mentionAssetType(item.path).mimeType } : undefined,
