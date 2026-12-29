@@ -93,6 +93,7 @@ public class mobileActivity extends Activity {
   private File uploadDirectory;
   private TextView statusView;
   private ProgressBar progressView;
+  private startupView launchView;
   private ValueCallback<Uri[]> fileCallback;
   private Uri pendingSave;
   private Object mediaRequest;
@@ -138,7 +139,7 @@ public class mobileActivity extends Activity {
     statusView = new TextView(this);
     statusView.setTextSize(16);
     statusView.setTextColor(Color.rgb(30, 41, 59));
-    statusView.setBackgroundColor(Color.WHITE);
+    statusView.setBackgroundColor(Color.rgb(244, 243, 239));
     statusView.setGravity(Gravity.CENTER);
     int padding = (int) (24 * getResources().getDisplayMetrics().density);
     statusView.setPadding(padding, padding, padding, padding);
@@ -148,9 +149,32 @@ public class mobileActivity extends Activity {
     progressView.setContentDescription("Loading Toonflow");
     int progressSize = (int) (32 * getResources().getDisplayMetrics().density);
     root.addView(progressView, new FrameLayout.LayoutParams(progressSize, progressSize, Gravity.CENTER));
+    progressView.setVisibility(View.GONE);
+    statusView.setVisibility(View.GONE);
+    String versionName = "";
+    try {
+      versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+    } catch (Exception ignored) {
+    }
+    launchView = new startupView(this, versionName);
+    root.addView(launchView, new FrameLayout.LayoutParams(-1, -1));
+    launchView.setStage("准备运行环境");
     setContentView(root);
     initializeSystemWebView();
     new Thread(this::startBun, "mobileBun").start();
+  }
+
+  private void setLaunchStage(String stage) {
+    mainHandler.post(() -> {
+      if (!stopping && launchView != null) launchView.setStage(stage);
+    });
+  }
+
+  private void addLaunchLog(String line) {
+    String value = line != null && line.length() > 800 ? line.substring(0, 800) + "…" : line;
+    mainHandler.post(() -> {
+      if (!stopping && launchView != null) launchView.addLog(value);
+    });
   }
 
   private void initializeSystemWebView() {
@@ -355,8 +379,12 @@ public class mobileActivity extends Activity {
     finishMedia(false);
     mainHandler.removeCallbacks(browserTimeout);
     browserStage = "restarting";
-    statusView.setVisibility(View.VISIBLE);
-    progressView.setVisibility(View.VISIBLE);
+    statusView.setVisibility(View.GONE);
+    progressView.setVisibility(View.GONE);
+    if (launchView != null) {
+      launchView.reset("正在重新启动服务");
+      launchView.bringToFront();
+    }
     new Thread(() -> {
       try {
         if (process != null && !process.waitFor(5, TimeUnit.SECONDS)) throw new IOException("The previous Bun service did not stop.");
@@ -385,6 +413,7 @@ public class mobileActivity extends Activity {
     browserStage = "systemProbe";
     mainHandler.removeCallbacks(browserTimeout);
     mainHandler.postDelayed(browserTimeout, 30000);
+    setLaunchStage("检测浏览器能力");
     Uri.Builder probeUrl = localOrigin.buildUpon().appendQueryParameter("probe", "1");
     if (isTablet) probeUrl.appendQueryParameter("tablet", "1");
     loadBrowserUrl(probeUrl.build().toString());
@@ -401,6 +430,7 @@ public class mobileActivity extends Activity {
       else geckoSession.purgeHistory();
       statusView.setVisibility(View.GONE);
       progressView.setVisibility(View.GONE);
+      if (launchView != null) launchView.setVisibility(View.GONE);
       return;
     }
     if (!"systemProbe".equals(browserStage) || !"1".equals(page.getQueryParameter("probe")) || page.getQueryParameter("token") != null) return;
@@ -442,17 +472,19 @@ public class mobileActivity extends Activity {
     browserStage = "page";
     Log.i("ToonflowMobile", (gecko ? "GeckoView" : "System WebView") + " capability check passed: " + result.getString("userAgent"));
     mainHandler.postDelayed(browserTimeout, 30000);
+    setLaunchStage("加载界面");
     loadBrowserUrl("http://127.0.0.1:" + localOrigin.getPort() + "/?mobile=1" + (isTablet ? "&tablet=1" : "") + (gecko ? "&engine=gecko" : ""));
   }
 
   private void showProgress(String message) {
     if (stopping || failed) return;
-    statusView.setText(message);
-    statusView.setGravity(Gravity.CENTER);
-    int padding = (int) (24 * getResources().getDisplayMetrics().density);
-    statusView.setPadding(padding, padding, padding, padding * 5);
-    statusView.setVisibility(View.VISIBLE);
-    progressView.setVisibility(View.VISIBLE);
+    statusView.setVisibility(View.GONE);
+    progressView.setVisibility(View.GONE);
+    if (launchView != null) {
+      launchView.setVisibility(View.VISIBLE);
+      launchView.bringToFront();
+      launchView.setStage(message);
+    }
   }
 
   private void startGecko() {
@@ -671,11 +703,14 @@ public class mobileActivity extends Activity {
       String nativeDirectory = getApplicationInfo().nativeLibraryDir;
       File runtime = new File(nativeDirectory, "libbun.so");
       if (!runtime.canExecute()) throw new IOException("APK 中缺少可执行 Bun：" + runtime);
+      setLaunchStage("准备运行资源");
       File appDirectory;
       synchronized (payloadLock) {
         if (stopping) return;
         appDirectory = preparePayload(runtime);
       }
+      setLaunchStage("启动本地服务");
+      addLaunchLog("$ bun --no-orphans server.js");
       ProcessBuilder builder = new ProcessBuilder(runtime.getAbsolutePath(), "--no-orphans", new File(appDirectory, "server.js").getAbsolutePath());
       builder.directory(appDirectory).redirectErrorStream(true);
       builder.environment().put("TOONFLOW_MOBILE_DATA_DIR", new File(getFilesDir(), "data").getAbsolutePath());
@@ -697,6 +732,7 @@ public class mobileActivity extends Activity {
         process = bunProcess;
         mainHandler.postDelayed(startupTimeout, 90000);
       }
+      setLaunchStage("等待本地服务就绪");
       Thread readerThread = new Thread(() -> {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
           String line;
@@ -709,6 +745,7 @@ public class mobileActivity extends Activity {
                 bunOutput.append(line, Math.max(0, line.length() - 8191), line.length()).append('\n');
                 if (bunOutput.length() > 8192) bunOutput.delete(0, bunOutput.length() - 8192);
               }
+              addLaunchLog(line);
               continue;
             }
             Uri url = Uri.parse(line.substring("TOONFLOW_MOBILE_URL=".length()));
@@ -722,6 +759,7 @@ public class mobileActivity extends Activity {
               localOrigin = url;
               mainHandler.removeCallbacks(startupTimeout);
               Log.i("ToonflowMobile", "Bun ready on port " + url.getPort());
+              setLaunchStage("本地服务已就绪 · 端口 " + url.getPort());
               mainHandler.post(() -> {
                 synchronized (processLock) {
                   if (!stopping && !failed && process.isAlive()) probeBrowser();
@@ -1007,6 +1045,7 @@ public class mobileActivity extends Activity {
       failed = true;
       browserStage = "error";
       Log.e("ToonflowMobile", message, error);
+      if (launchView != null) launchView.setVisibility(View.GONE);
       progressView.setVisibility(View.GONE);
       statusView.setGravity(Gravity.TOP | Gravity.START);
       int padding = (int) (24 * getResources().getDisplayMetrics().density);
