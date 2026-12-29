@@ -11,7 +11,7 @@ import { nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
 import type { ReasoningEfforts, ThinkingLevel } from "@toonflow/contracts/modelReasoning";
 import type { ProviderSources } from "@toonflow/contracts/channel";
 import http from "@/lib/http";
-import { isAutoVideoCapabilityFallback, videoCapabilitiesRevision } from "@/lib/modelAutoConfig";
+import { isAutoVideoCapabilityFallback, isAutoVideoModeFallback, videoCapabilitiesRevision } from "@/lib/modelAutoConfig";
 import { currentUser, publicWeb, site } from "@/stores/multiTenant";
 import "element-plus/es/components/message/style/css";
 
@@ -492,7 +492,12 @@ async function refreshLegacyVideoCapabilities() {
   if (currentRevision >= videoCapabilitiesRevision) return;
   const targets = customProviders.value
     .filter(provider => provider.id.toLowerCase() !== "toonflow" && provider.protocol !== "cli")
-    .map(provider => ({ provider, modelIds: new Set(provider.models.filter(isAutoVideoCapabilityFallback).map(model => model.id)) }))
+    .map(provider => ({
+      provider,
+      modelIds: new Set(provider.models
+        .filter(model => isAutoVideoCapabilityFallback(model) || isAutoVideoModeFallback(model))
+        .map(model => model.id)),
+    }))
     .filter(target => target.modelIds.size > 0);
   if (!targets.length) return;
   let incomplete = false;
@@ -510,10 +515,14 @@ async function refreshLegacyVideoCapabilities() {
         incomplete = true;
         continue;
       }
-      const detected = new Map<string, NonNullable<CustomProviderModel["durationResolutionMap"]>>();
+      const detected = new Map<string, Pick<CustomProviderModel, "mode" | "audio" | "durationResolutionMap">>();
       for (const model of data.data) {
-        if (typeof model.id !== "string" || model.type !== "video" || !Array.isArray(model.durationResolutionMap) || !model.durationResolutionMap.length) continue;
-        detected.set(model.id, model.durationResolutionMap);
+        if (typeof model.id !== "string" || model.type !== "video") continue;
+        const capabilities: Pick<CustomProviderModel, "mode" | "audio" | "durationResolutionMap"> = {};
+        if (Array.isArray(model.durationResolutionMap) && model.durationResolutionMap.length) capabilities.durationResolutionMap = model.durationResolutionMap;
+        if (Array.isArray(model.mode) && model.mode.length) capabilities.mode = model.mode;
+        if (typeof model.audio === "boolean" || model.audio === "optional") capabilities.audio = model.audio;
+        if (Object.keys(capabilities).length) detected.set(model.id, capabilities);
       }
       if (!detected.size) continue;
       await saveSettings(current => {
@@ -525,12 +534,27 @@ async function refreshLegacyVideoCapabilities() {
           if (!provider || provider.id !== target.provider.id || !Array.isArray(provider.models)) return item;
           let providerChanged = false;
           const models = provider.models.map(model => {
-            if (!target.modelIds.has(model.id) || !isAutoVideoCapabilityFallback(model)) return model;
+            if (!target.modelIds.has(model.id)) return model;
             const capabilities = detected.get(model.id);
             if (!capabilities) return model;
+            const next = { ...model };
+            let modelChanged = false;
+            if (isAutoVideoModeFallback(model) && capabilities.mode) {
+              next.mode = capabilities.mode;
+              modelChanged = true;
+            }
+            if (isAutoVideoCapabilityFallback(model) && capabilities.durationResolutionMap) {
+              next.durationResolutionMap = capabilities.durationResolutionMap;
+              modelChanged = true;
+            }
+            if (model.audio === undefined && capabilities.audio !== undefined) {
+              next.audio = capabilities.audio;
+              modelChanged = true;
+            }
+            if (!modelChanged) return model;
             changed = true;
             providerChanged = true;
-            return { ...model, durationResolutionMap: capabilities };
+            return next;
           });
           return providerChanged ? { ...provider, models } : provider;
         });

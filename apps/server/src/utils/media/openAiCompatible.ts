@@ -544,9 +544,257 @@ async function createVideo(context: OpenAiContext, provider: ConfiguredMediaProv
   });
 }
 
+function providerUrl(base: string, path: string) {
+  if (/^https?:\/\//i.test(path)) {
+    const target = new URL(path);
+    if (target.origin !== new URL(base).origin) throw new Error("媒体接口返回了其他站点的地址");
+    return target;
+  }
+  const baseUrl = new URL(base);
+  if (!path.startsWith("/")) {
+    return new URL(`${baseUrl.pathname.replace(/\/+$/, "")}/${path}`, baseUrl.origin);
+  }
+  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  if (path.startsWith(`${basePath}/`)) return new URL(path, baseUrl.origin);
+  if (basePath.endsWith("/v1") && path.startsWith("/v1/")) {
+    return new URL(`${basePath.slice(0, -3)}${path}`, baseUrl.origin);
+  }
+  return new URL(path, baseUrl.origin);
+}
+
+async function videoCatalog(context: OpenAiContext, provider: ConfiguredMediaProvider) {
+  try {
+    const response = await context.tool.fetch(`${baseUrl(provider)}/media/models`, {
+      headers: buildHeaders(provider), signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const payload = record(await response.json());
+    return Array.isArray(payload.data) ? payload.data : undefined;
+  } catch (error) {
+    if (context.signal?.aborted) throw error;
+    return undefined;
+  }
+}
+
+function videoCatalogRoute(entry: Record<string, unknown>) {
+  const routes = Array.isArray(entry.routes) ? entry.routes.map(record) : [];
+  const route = routes.find(item => item.default === true) ?? (routes.length === 1 ? routes[0] : undefined);
+  if (!route) return undefined;
+  const spec = record(route.request_spec);
+  const examples = record(spec.examples);
+  if (!Object.keys(examples).length) return undefined;
+  return { spec, examples };
+}
+
+function videoCatalogMode(request: VideoRequest, spec: Record<string, unknown>, examples: Record<string, unknown>) {
+  const capabilityModes = record(spec.capabilities).modes;
+  const modes = Array.isArray(capabilityModes) ? capabilityModes.filter((item): item is string => typeof item === "string") : [];
+  const available = (mode: string) => modes.includes(mode) && Object.hasOwn(examples, mode);
+  if (request.lastFrame) {
+    if (!request.firstFrame) return undefined;
+    return available("first_last_frame") ? "first_last_frame" : undefined;
+  }
+  if (request.firstFrame) {
+    if (available("single_image")) return "single_image";
+    return available("first_last_frame") ? "first_last_frame" : undefined;
+  }
+  const images = request.images ?? [];
+  const videos = request.videos ?? [];
+  const audios = request.audios ?? [];
+  if (!images.length && !videos.length && !audios.length) return available("text") ? "text" : undefined;
+  if (request.mode === "singleImage" && images.length === 1 && !videos.length && !audios.length) {
+    if (available("single_image")) return "single_image";
+    if (available("multi_reference")) return "multi_reference";
+  }
+  if (available("multi_reference")) return "multi_reference";
+  if (images.length === 1 && !videos.length && !audios.length && available("single_image")) return "single_image";
+  return undefined;
+}
+
+function renderCatalogBody(value: unknown, variables: Record<string, unknown>): unknown {
+  if (typeof value === "string") {
+    const match = /^\{\{([a-z_0-9]+)\}\}$/.exec(value);
+    if (!match) return value;
+    if (!Object.hasOwn(variables, match[1]!)) throw new Error(`当前线路的请求模板包含不支持的参数：${match[1]}`);
+    return variables[match[1]!];
+  }
+  if (Array.isArray(value)) return value.map(item => renderCatalogBody(item, variables));
+  if (!value || typeof value !== "object") return value;
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const rendered = renderCatalogBody(item, variables);
+    if (rendered === undefined || rendered === null || rendered === ""
+      || (Array.isArray(rendered) && !rendered.length)
+      || (typeof rendered === "object" && !Array.isArray(rendered) && !Object.keys(rendered).length)) continue;
+    result[key] = rendered;
+  }
+  return result;
+}
+
+async function catalogReferenceUrl(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, input: MediaInput, kind: "images" | "videos" | "audios") {
+  if (input.type === "url") {
+    const target = new URL(input.url);
+    if (!["http:", "https:"].includes(target.protocol)) throw new Error("参考素材地址无效");
+    return target.href;
+  }
+  const form = new FormData();
+  form.append("file", await mediaBlob(input, context.tool.fetch), referenceName(input, `${kind.slice(0, -1)}-reference`));
+  const response = await context.tool.fetch(`${base}/uploads/${kind}`, { method: "POST", headers: buildHeaders(provider), body: form });
+  if (!response.ok) throw await responseError(response);
+  const url = textField(unwrap(await response.json()), ["url"]);
+  if (!url) throw new Error("中转素材上传接口未返回地址");
+  return url;
+}
+
+function sameProviderHost(base: string, target: URL) {
+  return new URL(base).hostname.replace(/^www\./i, "") === target.hostname.replace(/^www\./i, "");
+}
+
+async function downloadCatalogVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, base: string, payload: Record<string, unknown>, contentPath: string | undefined, jobId: string): Promise<MediaAsset[]> {
+  const candidates: URL[] = [];
+  const url = textField(payload, ["result_url", "url", "video_url", "output_url", "download_url"]);
+  if (url) {
+    try {
+      const target = new URL(url, `${base}/`);
+      if (["http:", "https:"].includes(target.protocol)) candidates.push(target);
+    } catch {
+      // 配置模板校验失败时继续尝试目录提供的下载地址。
+    }
+  }
+  if (contentPath) {
+    const path = contentPath.replaceAll("{task_id}", encodeURIComponent(jobId)).replaceAll("{id}", encodeURIComponent(jobId));
+    candidates.push(providerUrl(base, path));
+  }
+  if (!candidates.length) throw new Error("视频接口未返回可下载地址");
+  let lastError: unknown;
+  for (const target of candidates) {
+    try {
+      const response = await context.tool.fetch(target.href, { headers: sameProviderHost(base, target) ? buildHeaders(provider) : undefined });
+      if (!response.ok) {
+        lastError = await responseError(response);
+        continue;
+      }
+      const length = Number(response.headers.get("content-length"));
+      if (Number.isFinite(length) && length > 100 * 1024 * 1024) throw new Error("生成视频不能超过 100 MB");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!bytes.byteLength) throw new Error("视频文件为空");
+      if (bytes.byteLength > 100 * 1024 * 1024) throw new Error("生成视频不能超过 100 MB");
+      const type = response.headers.get("content-type")?.split(";")[0].trim();
+      return [{ type: "binary", data: bytes, mediaType: "video", mimeType: type?.startsWith("video/") ? type : "video/mp4" }];
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("视频文件下载失败");
+}
+
+async function waitForCatalogVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, jobId: string, queryPath: string, contentPath?: string): Promise<MediaAsset[]> {
+  const base = baseUrl(provider);
+  for (;;) {
+    context.signal?.throwIfAborted();
+    const path = queryPath.replaceAll("{task_id}", encodeURIComponent(jobId)).replaceAll("{id}", encodeURIComponent(jobId));
+    const response = await context.tool.fetch(providerUrl(base, path).href, { headers: buildHeaders(provider) });
+    if (!response.ok) throw await responseError(response);
+    const payload = unwrap(await response.json());
+    const status = textField(payload, ["status", "state"]).toLowerCase();
+    if (["completed", "complete", "succeeded", "success", "done"].includes(status)) {
+      return downloadCatalogVideo(context, provider, base, payload, contentPath, jobId);
+    }
+    if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+      const detail = errorDetail(payload);
+      throw new Error(`视频生成失败${detail ? `：${detail}` : ""}`);
+    }
+    if (!status && textField(payload, ["result_url", "url", "video_url", "output_url", "download_url"])) {
+      return downloadCatalogVideo(context, provider, base, payload, contentPath, jobId);
+    }
+    if (!status) throw new Error("视频接口未返回任务状态");
+    await wait(5000, context.signal);
+  }
+}
+
+async function generateCatalogVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, request: VideoRequest): Promise<MediaAsset[] | undefined> {
+  const catalog = await videoCatalog(context, provider);
+  if (!catalog) return undefined;
+  const entry = catalog.map(record).find(item => item.id === request.model && (item.type === "video" || item.type === undefined));
+  if (!entry) return undefined;
+  const route = videoCatalogRoute(entry);
+  if (!route) return undefined;
+  const mode = videoCatalogMode(request, route.spec, route.examples);
+  if (!mode) return undefined;
+  const example = record(route.examples[mode]);
+  if (textField(example, ["method"]).toUpperCase() !== "POST" || !textField(example, ["content_type"]).toLowerCase().startsWith("application/json") || !example.body) {
+    return undefined;
+  }
+  const base = baseUrl(provider);
+  const variables: Record<string, unknown> = {
+    model: request.model, prompt: request.prompt, duration: request.duration, resolution: request.resolution,
+    aspect_ratio: request.ratio, ratio: request.ratio, generate_audio: request.generateAudio,
+    image_url: undefined, image_urls: undefined, video_url: undefined, video_urls: undefined,
+    audio_url: undefined, audio_urls: undefined, first_frame_url: undefined, last_frame_url: undefined,
+  };
+  const images = request.images ?? [];
+  const videos = request.videos ?? [];
+  const audios = request.audios ?? [];
+  if (mode === "single_image") {
+    const image = request.firstFrame ?? images[0];
+    if (!image) return undefined;
+    const url = await catalogReferenceUrl(context, provider, base, image, "images");
+    Object.assign(variables, { image_url: url, image_urls: [url], first_frame_url: url });
+  } else if (mode === "first_last_frame") {
+    if (!request.firstFrame || !request.lastFrame) return undefined;
+    Object.assign(variables, {
+      first_frame_url: await catalogReferenceUrl(context, provider, base, request.firstFrame, "images"),
+      last_frame_url: await catalogReferenceUrl(context, provider, base, request.lastFrame, "images"),
+    });
+  } else if (mode === "multi_reference") {
+    const imageUrls: string[] = [];
+    const videoUrls: string[] = [];
+    const audioUrls: string[] = [];
+    for (const image of images) imageUrls.push(await catalogReferenceUrl(context, provider, base, image, "images"));
+    for (const video of videos) videoUrls.push(await catalogReferenceUrl(context, provider, base, video, "videos"));
+    for (const audio of audios) audioUrls.push(await catalogReferenceUrl(context, provider, base, audio, "audios"));
+    Object.assign(variables, {
+      image_url: imageUrls[0], image_urls: imageUrls, video_url: videoUrls[0], video_urls: videoUrls,
+      audio_url: audioUrls[0], audio_urls: audioUrls, first_frame_url: request.firstFrame ? await catalogReferenceUrl(context, provider, base, request.firstFrame, "images") : undefined,
+      last_frame_url: request.lastFrame ? await catalogReferenceUrl(context, provider, base, request.lastFrame, "images") : undefined,
+    });
+  }
+  const target = providerUrl(base, textField(example, ["path"]));
+  const response = await context.tool.fetch(target.href, {
+    method: "POST", headers: buildHeaders(provider, true), body: JSON.stringify(renderCatalogBody(example.body, variables)),
+  });
+  if (!response.ok) throw await responseError(response);
+  const payload = unwrap(await response.json());
+  const jobId = textField(payload, ["id", "task_id", "taskId"]);
+  const query = record(route.spec.query);
+  const queryPath = textField(query, ["path"]);
+  const contentPath = textField(query, ["content_path"]);
+  const status = textField(payload, ["status", "state"]).toLowerCase();
+  if (["failed", "failure", "error", "cancelled", "canceled", "rejected", "expired"].includes(status)) {
+    const detail = errorDetail(payload);
+    throw new Error(`视频生成失败${detail ? `：${detail}` : ""}`);
+  }
+  if (["completed", "complete", "succeeded", "success", "done"].includes(status) || (!jobId && textField(payload, ["result_url", "url", "video_url", "output_url", "download_url"]))) {
+    return downloadCatalogVideo(context, provider, base, payload, contentPath, jobId);
+  }
+  if (!jobId) throw new Error("视频接口未返回任务 ID");
+  if (!queryPath) throw new Error("该视频线路未提供任务查询地址");
+  await context.saveTaskData?.({
+    jobId, mediaType: "videoCatalog", catalogQueryPath: queryPath,
+    ...(contentPath ? { catalogContentPath: contentPath } : {}),
+  });
+  return waitForCatalogVideo(context, provider, jobId, queryPath, contentPath);
+}
+
 async function generateVideo(context: OpenAiContext, provider: ConfiguredMediaProvider, request: VideoRequest): Promise<MediaAsset[]> {
   const model = modelOf(provider, request.model);
   if (!model) throw new Error("所选媒体模型不存在，请重新选择");
+  // ACT: 支持 /v1/media/models 的中转可提供完整生成模式和请求模板；优先按模板提交多参考视频，其他供应商仍走原有接口。
+  const catalogVideo = await generateCatalogVideo(context, provider, request);
+  if (catalogVideo) return catalogVideo;
   const images = request.images ?? [];
   if (request.lastFrame || request.videos?.length || request.audios?.length || images.length > 1 || (request.firstFrame && images.length)) {
     throw new Error("当前 OpenAI 兼容视频接口只支持文生视频或单张参考图");
@@ -595,6 +843,9 @@ export function createOpenAiMediaProvider(provider: ConfiguredMediaProvider, opt
       const jobId = typeof data.jobId === "string" ? data.jobId : "";
       if (!jobId) throw new Error("生成任务缺少任务 ID");
       if (data.mediaType === "audio") return waitForRelayAudio(this, provider, jobId);
+      if (data.mediaType === "videoCatalog" && typeof data.catalogQueryPath === "string") {
+        return waitForCatalogVideo(this, provider, jobId, data.catalogQueryPath, typeof data.catalogContentPath === "string" ? data.catalogContentPath : undefined);
+      }
       return waitForVideo(this, provider, jobId);
     },
   };

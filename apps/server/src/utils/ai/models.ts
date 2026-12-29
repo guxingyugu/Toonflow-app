@@ -12,6 +12,25 @@ const modelSchema = z.object({
 export type SuggestedModelType = "text" | "image" | "video" | "audio";
 type ModelSuggestion = SuggestedModelType | "skip";
 type ModelMetadata = { tags: string; description: string; endpoints: string[] };
+const toonflowCatalogModelSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().optional(),
+  type: z.enum(["text", "image", "video", "audio"]).optional(),
+  modelInfo: z.object({
+    mode: z.array(z.union([z.string().min(1), z.array(z.string().min(1))])).optional(),
+    audio: z.union([z.literal("optional"), z.boolean()]).optional(),
+    durationResolutionMap: z.array(z.object({
+      duration: z.array(z.number()),
+      resolution: z.array(z.string()),
+      ratio: z.array(z.string()).optional(),
+    })).optional(),
+    imageSizes: z.array(z.string()).optional(),
+    imageRatios: z.array(z.string()).optional(),
+    voices: z.array(z.object({ title: z.string(), voice: z.string() })).optional(),
+    rules: z.array(z.record(z.string(), z.json())).optional(),
+  }).catchall(z.json()).optional(),
+}).catchall(z.json());
+type ToonflowCatalogModel = z.infer<typeof toonflowCatalogModelSchema>;
 
 function recordOf(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -24,6 +43,25 @@ function stringOf(value: unknown) {
 function listOf(value: unknown) {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string")
     : typeof value === "string" ? [value] : [];
+}
+
+function catalogCapabilities(type: SuggestedModelType, info?: ToonflowCatalogModel["modelInfo"]) {
+  if (!info) return {};
+  if (type === "video") {
+    return {
+      ...(info.mode !== undefined ? { mode: info.mode } : {}),
+      ...(info.audio !== undefined ? { audio: info.audio } : {}),
+      ...(info.durationResolutionMap !== undefined ? { durationResolutionMap: info.durationResolutionMap } : {}),
+    };
+  }
+  if (type === "image") {
+    return {
+      ...(info.imageSizes !== undefined ? { imageSizes: info.imageSizes } : {}),
+      ...(info.imageRatios !== undefined ? { imageRatios: info.imageRatios } : {}),
+    };
+  }
+  if (type === "audio") return info.voices !== undefined ? { voices: info.voices } : {};
+  return {};
 }
 
 function skipMetadata(metadata: ModelMetadata) {
@@ -201,6 +239,35 @@ async function fetchPricingMetadata(apiUrl: string, signal?: AbortSignal) {
   return result;
 }
 
+// ACT: Token01 等中转提供 Toonflow 格式的媒体模型目录，直接携带生成模式、音频和时长能力；读取失败时退回文本元数据推断。
+async function fetchToonflowCatalog(apiUrl: string, apiKey: string, customHeaders?: Record<string, string>, signal?: AbortSignal) {
+  const result = new Map<string, ToonflowCatalogModel>();
+  try {
+    const url = new URL(`${getProviderBaseUrl(apiUrl, "openai-completions")}/media/models`);
+    url.searchParams.set("format", "toonflow");
+    const headers = new Headers({ Accept: "application/json" });
+    if (apiKey) headers.set("Authorization", `Bearer ${apiKey}`);
+    for (const [name, value] of Object.entries(customHeaders ?? {})) headers.set(name, value);
+    const timeout = AbortSignal.timeout(6000);
+    const response = await fetch(url, { headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error" });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return result;
+    }
+    const payload = recordOf(await response.json());
+    const data = Array.isArray(payload.data) ? payload.data : [];
+    for (const value of data) {
+      const parsed = toonflowCatalogModelSchema.safeParse(value);
+      if (!parsed.success) continue;
+      const model = parsed.data;
+      result.set(model.id.toLowerCase(), model);
+    }
+  } catch {
+    // 目录是可选增强；中转不提供该接口时继续使用 /v1/models 与公开定价元数据。
+  }
+  return result;
+}
+
 export async function fetchProviderModels({ apiUrl, protocol, apiKey, headers: customHeaders, signal }: { apiUrl: string; protocol: string; apiKey: string; headers?: Record<string, string>; signal?: AbortSignal }) {
   const url = new URL(getProviderBaseUrl(apiUrl, protocol));
   url.pathname = `${url.pathname.replace(/\/+$/, "")}${protocol === "anthropic-messages" ? "/v1" : ""}/models`;
@@ -213,6 +280,7 @@ export async function fetchProviderModels({ apiUrl, protocol, apiKey, headers: c
   for (const [name, value] of Object.entries(customHeaders ?? {})) headers.set(name, value);
 
   const metadataPromise = protocol === "cli" ? Promise.resolve(new Map<string, ModelMetadata>()) : fetchPricingMetadata(apiUrl, signal);
+  const catalogPromise = protocol === "cli" ? Promise.resolve(new Map<string, ToonflowCatalogModel>()) : fetchToonflowCatalog(apiUrl, apiKey, customHeaders, signal);
   const models = new Map<string, { id: string; label: string; contextWindow?: number; maxOutputTokens?: number }>();
   const cursors = new Set<string>();
   const timeoutSignal = AbortSignal.timeout(30000);
@@ -237,11 +305,34 @@ export async function fetchProviderModels({ apiUrl, protocol, apiKey, headers: c
     cursors.add(cursor);
     url.searchParams.set("after_id", cursor);
   }
-  const metadata = await metadataPromise;
-  return [...models.values()].flatMap(model => {
+  const [metadata, catalog] = await Promise.all([metadataPromise, catalogPromise]);
+  const resolved = new Map<string, Record<string, unknown>>();
+  for (const model of models.values()) {
     const modelMetadata = metadata.get(model.id) ?? metadata.get(model.id.toLowerCase());
-    const type = suggestModelType(model.id, modelMetadata);
-    if (type === "skip") return [];
-    return [{ ...model, type, ...(type === "video" ? videoCapabilities(model.id, modelMetadata) : {}) }];
-  });
+    const catalogModel = catalog.get(model.id.toLowerCase());
+    const inferred = suggestModelType(model.id, modelMetadata);
+    if (inferred === "skip") continue;
+    const type = catalogModel?.type ?? inferred;
+    const label = (model.label && model.label !== model.id ? model.label : catalogModel?.label?.trim()) || model.id;
+    const merged: Record<string, unknown> = {
+      ...catalogCapabilities(type, catalogModel?.modelInfo), ...model, label, type,
+    };
+    if (type === "video" && !merged.durationResolutionMap) {
+      Object.assign(merged, videoCapabilities(model.id, modelMetadata));
+    }
+    resolved.set(model.id.toLowerCase(), merged);
+  }
+  for (const catalogModel of catalog.values()) {
+    if (resolved.has(catalogModel.id.toLowerCase()) || !catalogModel.type) continue;
+    const modelMetadata = metadata.get(catalogModel.id) ?? metadata.get(catalogModel.id.toLowerCase());
+    if (suggestModelType(catalogModel.id, modelMetadata) === "skip") continue;
+    const merged: Record<string, unknown> = {
+      ...catalogCapabilities(catalogModel.type, catalogModel.modelInfo), id: catalogModel.id, label: catalogModel.label?.trim() || catalogModel.id, type: catalogModel.type,
+    };
+    if (catalogModel.type === "video" && !merged.durationResolutionMap) {
+      Object.assign(merged, videoCapabilities(catalogModel.id, modelMetadata));
+    }
+    resolved.set(catalogModel.id.toLowerCase(), merged);
+  }
+  return [...resolved.values()];
 }

@@ -2,7 +2,7 @@ import type { CustomProviderModel } from "@/stores/settings";
 
 export type AutoModelType = "text" | "image" | "video" | "audio";
 export type AutoModelSuggestion = AutoModelType | "skip";
-export const videoCapabilitiesRevision = 1;
+export const videoCapabilitiesRevision = 2;
 
 // 与后端 /api/providers/models 的模型分类保持一致：后端未返回类型时按模型 ID 兜底。
 export function inferModelType(id: string): AutoModelSuggestion {
@@ -36,6 +36,11 @@ export function isAutoVideoCapabilityFallback(model: CustomProviderModel) {
   return row.duration.length === 1 && row.duration[0] === 4
     && row.resolution.length === 1 && row.resolution[0] === "720p"
     && (!row.ratio?.length || (row.ratio.length === 1 && row.ratio[0] === "16:9"));
+}
+
+export function isAutoVideoModeFallback(model: CustomProviderModel) {
+  if (model.type !== "video") return false;
+  return !model.mode?.length || (model.mode.length === 1 && model.mode[0] === "text");
 }
 
 export function suggestProviderIdentity(apiUrl: string, existingIds: string[]) {
