@@ -39,6 +39,7 @@ export default router.get("/", async (_req, res) => {
       return { ...entry, children: [], error: error instanceof Error ? error.message : String(error) };
     }
   }));
-  const localEntries = (await listEntries(directory, directory, marks)).filter(entry => entry.name !== u.assets.assetMarksFile && !remotes.some(remote => remote.name === entry.name));
+  const localEntries = (await listEntries(directory, directory, marks)).filter(entry => entry.name !== u.assets.assetMarksFile
+    && entry.name !== u.assets.charactersDirectory && !remotes.some(remote => remote.name === entry.name));
   res.set("Cache-Control", "no-store").json(success({ entries: [...remoteEntries, ...localEntries] }));
 });

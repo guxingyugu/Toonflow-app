@@ -26,6 +26,7 @@
       @error="handleError" />
     <component v-else :is="itemIcon" class="typeIcon" :size="21" aria-hidden="true" />
     <el-button
+      v-if="!item.external"
       class="removeButton nodrag nopan"
       :icon="IconX"
       circle
@@ -50,19 +51,24 @@ import { ElButton, ElImage } from "element-plus";
 import { IconX, IconFileText, IconPhoto, IconVideo, IconMusic, IconPlayerPlay } from "@tabler/icons-vue";
 import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
 import type { NodeData } from "@toonflow/nodes-scaffold/connection";
-import type { NodeInputValue } from "@toonflow/nodes-scaffold/values";
+import type { NodeReferenceValue } from "../useNodeReferences";
 import { useMediaPreview } from "../mediaPreview";
 
-const props = defineProps<{ item: NodeInputValue; index: number }>();
+const props = defineProps<{ item: NodeReferenceValue; index: number }>();
 const emit = defineEmits<{ remove: []; preview: [url: string] }>();
 const { findNode } = useVueFlow();
 const imageRef = ref<InstanceType<typeof ElImage>>();
 const previewReadError = ref("");
 const duration = ref("");
 const videoThumbnail = ref("");
-const media = computed(() => props.item.value !== undefined && (props.item.dataType === "IMAGE" || props.item.dataType === "VIDEO") ? { ...props.item.value } : undefined);
+const media = computed(() => !props.item.external && props.item.value !== undefined
+  && (props.item.dataType === "IMAGE" || props.item.dataType === "VIDEO") ? { ...props.item.value } : undefined);
 const itemIcon = computed(() => props.item.dataType === "IMAGE" ? IconPhoto : props.item.dataType === "VIDEO" ? IconVideo : props.item.dataType === "AUDIO" ? IconMusic : IconFileText);
 const title = computed(() => {
+  if (props.item.external) {
+    const status = previewError.value || (preparingPreview.value ? "正在生成兼容预览…" : "");
+    return `引用 ${props.index}：${props.item.label || "角色素材"}${status ? `（${status}）` : ""}`;
+  }
   const sourceName = props.item.dataType === "IMAGE" || props.item.dataType === "VIDEO" || props.item.dataType === "AUDIO"
     ? findNode<NodeData>(props.item.source)?.data.label?.trim() : "";
   const content = props.item.value === undefined ? "暂无内容" : props.item.dataType === "STRING" ? props.item.value : props.item.dataType === "FILE" ? props.item.value.url.split(/[\\/]/).pop() || "文件" : props.item.dataType === "VIDEO" ? "视频" : props.item.dataType === "AUDIO" ? "音频" : "图片";
@@ -79,7 +85,10 @@ const { useFileUrl } = useNodeFiles();
 const previewUrl = useFileUrl(media, error => {
   previewReadError.value = error instanceof Error ? error.message : "读取引用文件失败";
 });
-const { src: mediaSrc, preparing: preparingPreview, error: mediaError, handleError, handleLoaded } = useMediaPreview(previewUrl, () => props.item.dataType === "VIDEO" ? "video" : "image");
+const { src: mediaSrc, preparing: preparingPreview, error: mediaError, handleError, handleLoaded } = useMediaPreview(
+  () => props.item.external ? (props.item.dataType === "IMAGE" ? props.item.avatar ?? "" : "") : previewUrl.value,
+  () => props.item.dataType === "VIDEO" ? "video" : "image",
+);
 const previewError = computed(() => previewReadError.value || mediaError.value);
 watch(mediaSrc, () => { duration.value = ""; videoThumbnail.value = ""; }, { flush: "sync" });
 

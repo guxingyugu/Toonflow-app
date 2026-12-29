@@ -82,7 +82,7 @@ export type NodeImageRequest = {
   modelId: string;
   prompt: string;
   outputDirectory: string;
-  images?: { path: string; mimeType: string }[];
+  images?: { path: string; mimeType: string; assetPath?: string }[];
   ratio?: string;
   size?: string;
   other?: Record<string, unknown>;

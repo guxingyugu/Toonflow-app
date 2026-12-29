@@ -24,11 +24,11 @@
 
 <script setup lang="ts">
 import { VueDraggable } from "vue-draggable-plus";
-import type { NodeInputValue } from "@toonflow/nodes-scaffold/values";
+import type { NodeReferenceValue } from "../useNodeReferences";
 import referenceCard from "./referenceCard.vue";
 
-const items = defineModel<NodeInputValue[]>({ required: true });
-const emit = defineEmits<{ remove: [item: NodeInputValue]; preview: [item: NodeInputValue, url: string] }>();
+const items = defineModel<NodeReferenceValue[]>({ required: true });
+const emit = defineEmits<{ remove: [item: NodeReferenceValue]; preview: [item: NodeReferenceValue, url: string] }>();
 
 function moveReference(from: number, index: number) {
   const item = items.value[from];

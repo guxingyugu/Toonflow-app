@@ -1,4 +1,5 @@
 import * as assets from "@/utils/assets";
+import * as characters from "@/utils/characters";
 import * as browser from "@/utils/browser";
 import * as singleAgent from "@/utils/singleAgent";
 import * as desktop from "@/utils/desktop";
@@ -56,6 +57,7 @@ import * as pageEvents from "@/utils/pageEvents";
 
 export default {
   assets,
+  characters,
   browser,
   singleAgent,
   desktop,

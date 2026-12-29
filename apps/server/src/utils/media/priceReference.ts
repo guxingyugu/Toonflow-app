@@ -2,7 +2,9 @@ import { localCopy, open, stat, withFileAccess } from "@toonflow/file";
 import type { ProviderPriceReference } from "@toonflow/providers";
 import type { MediaReference } from "@toonflow/tools-scaffold/runtime";
 import conf from "@/utils/conf";
+import { resolveAssetPath } from "@/utils/assets";
 import { getStatus } from "@/utils/ffmpeg";
+import { isEnabled } from "@/utils/multiTenant/mode";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
 const references = new Map<string, { revision: string; expires: number; value: Promise<ProviderPriceReference> }>();
@@ -90,7 +92,8 @@ async function probeMedia(path: string, mediaType: string, config: string, signa
 
 async function loadPriceReference(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal): Promise<ProviderPriceReference> {
   signal?.throwIfAborted();
-  const { path } = await resolveWorkspacePath(cwd, reference.path);
+  if (reference.assetPath && isEnabled()) throw new Error("当前模式不支持引用全局素材");
+  const { path } = reference.assetPath ? await resolveAssetPath(reference.assetPath) : await resolveWorkspacePath(cwd, reference.path);
   signal?.throwIfAborted();
   const info = await stat(path);
   signal?.throwIfAborted();

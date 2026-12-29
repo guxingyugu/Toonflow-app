@@ -22,6 +22,10 @@
           <icon-library-photo :size="18" aria-hidden="true" />
           <span class="sidebarText">素材库</span>
         </button>
+        <button v-if="!publicWeb" class="sidebarItem" :class="{ active: activeSection === 'characters' }" type="button" :aria-current="activeSection === 'characters' ? 'page' : undefined" aria-label="角色库" title="角色库" @click="showSection('characters')">
+          <icon-users :size="18" aria-hidden="true" />
+          <span class="sidebarText">角色库</span>
+        </button>
         <button v-if="!publicWeb" class="sidebarItem" :class="{ active: activeSection === 'pluginMarket' }" type="button" :aria-current="activeSection === 'pluginMarket' ? 'page' : undefined" aria-label="插件市场" title="插件市场" @click="showSection('pluginMarket')">
           <icon-building-store :size="18" aria-hidden="true" />
           <span class="sidebarText">插件市场</span>
@@ -64,6 +68,7 @@
             <h2 id="marketTitle">插件市场</h2>
             <pluginMarket />
           </section>
+          <charactersPage v-if="!publicWeb" v-show="activeSection === 'characters'" :active="pageActive && activeSection === 'characters'" />
           <trumanMapPage v-if="sceneNode" ref="scenePage" :key="sceneNode.name + sceneNode.revision" :nodeName="sceneNode.name" v-show="activeSection === 'trumanMap'" />
         </el-main>
       </div>
@@ -84,7 +89,7 @@ import { useSceneNode } from "./pages/trumanMap/sceneNode";
 import { useTenantFeature, useTenantItems } from "@/pages/multiTenant/tenantUi";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox, type ScrollbarInstance } from "element-plus";
-import { IconHome, IconCompass, IconFolder, IconPuzzle } from "@tabler/icons-vue";
+import { IconHome, IconCompass, IconFolder, IconPuzzle, IconUsers } from "@tabler/icons-vue";
 import { findNodeModel } from "@toonflow/nodes-scaffold/nodeAi";
 import type { HomeAdvertisement, HomeAdvertisements } from "@toonflow/contracts/channel";
 import { useWorkspaceStore, type Project } from "@/stores/workspace";
@@ -103,6 +108,7 @@ import projectsPage from "./pages/projects/index.vue";
 import projectCover from "./pages/projects/projectCover.vue";
 import explorePage from "./pages/explore/index.vue";
 import assetsPage from "./pages/assets/index.vue";
+import charactersPage from "./pages/characters/index.vue";
 import trumanMapPage from "./pages/trumanMap/index.vue";
 
 // App 用 KeepAlive 按此名称保留首页，离开时不卸载，回首页不重新建。

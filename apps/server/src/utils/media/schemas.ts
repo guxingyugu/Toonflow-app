@@ -5,9 +5,9 @@ const relativePath = z.string().min(1).max(2048).refine(
   path => !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[\\/]/).every(part => part && part !== "." && part !== ".."),
   "路径必须是工作区内的相对路径，不能包含空路径段或 ..",
 );
-const imageReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^image\/[a-z0-9.+-]+$/i) });
-const videoReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i) });
-const audioReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+$/i) });
+const imageReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^image\/[a-z0-9.+-]+$/i), assetPath: relativePath.optional() });
+const videoReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i), assetPath: relativePath.optional() });
+const audioReference = z.strictObject({ path: relativePath, mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+$/i), assetPath: relativePath.optional() });
 export const imageRatioSchema = z.string().regex(aspectRatioPattern);
 const sharedFields = {
   // 与自定义供应商 ID 规则保持一致：允许字母数字开头，以及点、下划线和短横线。

@@ -178,7 +178,7 @@ import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
 import { getModelFormValues, useModelForm, useModelMemory } from "@toonflow/node-shared/useModelForm";
-import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
+import { referenceIdsFromModel, useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import { getPromptText } from "@toonflow/node-shared/promptText";
 import promptInput from "@toonflow/node-shared/promptInput";
 import videoPlayer from "@toonflow/node-video/videoPlayer";
@@ -231,7 +231,16 @@ data.value.mode ??= "";
 data.value.generateAudio ??= true;
 data.value.ratio ??= "9:16";
 data.value.other ??= {};
-const { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences();
+const selectedReferences = computed(() => {
+  const ids = referenceIdsFromModel(data.value.promptModel);
+  if (data.value.retake) {
+    for (const clip of data.value.otherClips ?? []) {
+      for (const id of referenceIdsFromModel(clip.promptModel)) ids.add(id);
+    }
+  }
+  return ids;
+});
+const { refList, referenceMentions, referenceDescriptions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences("in", selectedReferences, ["IMAGE", "AUDIO"]);
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelsLoading = ref(false);
 const modelsLoaded = ref(false);
@@ -618,6 +627,7 @@ function getGenerationPrompt(prompt: string, references = refList.value) {
   return [
     prompt.trim(),
     ...references.flatMap((item, index) => (item.dataType === "STRING" && item.value?.trim() ? [`参考 ${index + 1}：\n${item.value.trim()}`] : [])),
+    ...referenceDescriptions.value.map(({ name, description }) => `角色设定（${name}）：\n${description}`),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -692,15 +702,15 @@ function getGenerationInput(prompt: string, duration = data.value.duration): Omi
   const audios: NonNullable<NodeVideoRequest["audios"]> = [];
   const referenceOrder: NonNullable<NodeVideoRequest["referenceOrder"]> = references.map(item => {
     if (item.dataType === "IMAGE" && item.value) {
-      const index = images.push({ path: item.value.url, mimeType: item.value.mimeType }) - 1;
+      const index = images.push({ path: item.value.url, mimeType: item.value.mimeType, ...(item.external ? { assetPath: item.value.url } : {}) }) - 1;
       return { type: "image", index };
     }
     if (item.dataType === "VIDEO" && item.value) {
-      const index = videos.push({ path: item.value.url, mimeType: item.value.mimeType }) - 1;
+      const index = videos.push({ path: item.value.url, mimeType: item.value.mimeType, ...(item.external ? { assetPath: item.value.url } : {}) }) - 1;
       return { type: "video", index };
     }
     if (item.dataType === "AUDIO" && item.value) {
-      const index = audios.push({ path: item.value.url, mimeType: item.value.mimeType }) - 1;
+      const index = audios.push({ path: item.value.url, mimeType: item.value.mimeType, ...(item.external ? { assetPath: item.value.url } : {}) }) - 1;
       return { type: "audio", index };
     }
     return { type: "text" };

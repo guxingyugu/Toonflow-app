@@ -8,6 +8,7 @@ import { mentionAssetType, type MentionAsset, type MentionQuery } from "@/agent/
 import type { AssetMark } from "@/lib/assetMarks";
 
 export type AssetRemote = { name: string; path: string };
+export const charactersDirectory = "characters";
 
 const maxAssetBytes = 100 * 1024 * 1024;
 type AssetSearch = { key: string; directory: string; offset: number; touched: number; busy: boolean; iterator: AsyncGenerator<MentionAsset>;
@@ -49,7 +50,9 @@ export async function openAssetRemote(remote: AssetRemote) {
 // ACT: 远端会遮住之后在本地根目录外部创建的同名文件夹；需要并存时再改为保留前缀的路径方案。
 export async function resolveAssetPath(path: string) {
   const [name, ...rest] = path.split(/[\\/]/).filter(part => part && part !== ".");
-  const remote = listAssetRemotes().find(item => item.name === name);
+  // 角色库目录保留给本地角色文件，不能被同名远端文件夹遮住。
+  const remote = name?.toLocaleLowerCase() === charactersDirectory.toLocaleLowerCase()
+    ? undefined : listAssetRemotes().find(item => item.name === name);
   const root = remote ? await openAssetRemote(remote) : await getAssetsDirectory();
   const resolved = await resolveWorkspacePath(root, remote ? rest.join("/") || "." : path);
   const offset = relative(resolved.directory, resolved.path).split(sep).join("/");
@@ -67,6 +70,9 @@ async function resolveAssetTarget(path: string) {
 export async function addAssetRemote(name: string, path: string) {
   const root = await getAssetsDirectory();
   if (/[\\/]/.test(name)) throw Object.assign(new Error("远端文件夹名称无效"), { status: 400 });
+  if (name.trim().toLocaleLowerCase() === charactersDirectory.toLocaleLowerCase()) {
+    throw Object.assign(new Error("该文件夹名称为角色库保留，请使用其他名称"), { status: 400 });
+  }
   const target = await resolveWorkspacePath(root, name);
   if (dirname(target.path) !== root) throw Object.assign(new Error("远端文件夹名称无效"), { status: 400 });
   if (!isAbsolute(path)) throw Object.assign(new Error("请填写远端文件夹的完整路径"), { status: 400 });
@@ -263,7 +269,8 @@ async function* walkAssets(path: string, recursive: boolean, depth = 0): AsyncGe
   }
   const entries = await opendir(resolved.path);
   for await (const entry of entries) {
-    if (!entry.isFile() && !entry.isDirectory() || remotes.some(remote => remote.name === entry.name) || !resolved.assetPath && entry.name === assetMarksFile) continue;
+    if (!entry.isFile() && !entry.isDirectory() || remotes.some(remote => remote.name === entry.name)
+      || (!resolved.assetPath && (entry.name === assetMarksFile || entry.name === charactersDirectory))) continue;
     const relativePath = resolved.assetPath ? `${resolved.assetPath}/${entry.name}` : entry.name;
     yield { name: entry.name, path: relativePath, type: entry.isDirectory() ? "directory" : "file",
       ...(entry.isFile() ? { dataType: mentionAssetType(entry.name)?.dataType } : {}) };

@@ -86,6 +86,7 @@ import xSender, { type AnyTagProps, type MentionItem } from "x-sender";
 import "x-sender/lib/XSender.css";
 import type { MaterialMention, ReferenceMention } from "../useNodeReferences";
 import { getPromptText } from "../promptText";
+import { isExternalReferenceKey } from "../useNodeReferences";
 import promptReferenceMenu from "./promptReferenceMenu.vue";
 
 type Reference = ReferenceMention;
@@ -265,7 +266,8 @@ function normalizeModel(value: AnyTagProps[][]): AnyTagProps[][] {
       const id = template.content.querySelector<HTMLElement>(".imageReference[data-reference-id]")?.dataset.referenceId;
       if (!id) return [tag];
       const reference = props.references.find(item => item.id === id);
-      if (!reference) return [];
+      // 角色库等外部引用可能晚于节点加载或暂时不可用，先保留原标签，加载完成后再按最新信息刷新。
+      if (!reference) return isExternalReferenceKey(id) ? [tag] : [];
       return [{ type: "Custom", html: `<span style="display: inline-block;">${referenceHtml(reference)}</span>` }];
     });
     const next: AnyTagProps[] = [{ type: "Write", text: "" }];

@@ -146,7 +146,7 @@ import modelLabel from "@toonflow/node-shared/modelLabel";
 import modelSelect from "@toonflow/node-shared/modelSelect";
 import { showNodeError } from "@toonflow/node-shared/showNodeError";
 import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
-import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
+import { referenceIdsFromModel, useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
 import { getModelFormValues, useImageModelForm, useModelMemory } from "@toonflow/node-shared/useModelForm";
 import promptInput from "@toonflow/node-shared/promptInput";
 import referenceItem from "@toonflow/node-shared/referenceItem";
@@ -183,7 +183,9 @@ data.value.model ??= "";
 data.value.size ??= "";
 data.value.ratio ??= "16:9";
 data.value.other ??= {};
-const { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences();
+const editor = ref<InstanceType<typeof imageEditor>>();
+const selectedReferences = computed(() => referenceIdsFromModel(editor.value?.mode === "inpaint" ? data.value.inpaintPromptModel : data.value.promptModel));
+const { refList, referenceMentions, referenceDescriptions, unresolvedReferences, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences("in", selectedReferences, ["IMAGE"]);
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelsLoading = ref(false);
 const modelsLoaded = ref(false);
@@ -195,7 +197,6 @@ watch(toolMenu, menu => { if (menu) toolsMounted.value = true; });
 const toolDialog = ref<InstanceType<typeof mediaToolDialog>>();
 const toolsDisabled = computed(() => !!(generating.value || deleting.value || uploading.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || gridSplit.value?.splitting || panorama.value?.busy));
 const gridSplit = ref<InstanceType<typeof imageGridSplit>>();
-const editor = ref<InstanceType<typeof imageEditor>>();
 const promptEditor = ref<InstanceType<typeof promptInput>>();
 const generateInpaint = useImageInpaint((input, signal, recoveryData) => generationState.generate("image", input, signal, recoveryData));
 const paintToolbar = ref<HTMLElement>();
@@ -222,6 +223,7 @@ const generationPrompt = computed(() =>
   [
     (editor.value?.mode === "inpaint" ? data.value.inpaintPrompt : data.value.prompt).trim(),
     ...refList.value.flatMap((item, index) => (item.dataType === "STRING" && item.value?.trim() ? [`参考 ${index + 1}：\n${item.value.trim()}`] : [])),
+    ...referenceDescriptions.value.map(({ name, description }) => `角色设定（${name}）：\n${description}`),
   ]
     .filter(Boolean)
     .join("\n\n")
@@ -238,7 +240,8 @@ const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined
     ratio: data.value.ratio,
     other: Object.keys(data.value.other).length ? { ...data.value.other } : undefined,
     outputDirectory: `assets/${id}`,
-    images: references.flatMap(item => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []),
+    images: references.flatMap(item => item.dataType === "IMAGE" && item.value
+      ? [{ path: item.value.url, mimeType: item.value.mimeType, ...(item.external ? { assetPath: item.value.url } : {}) }] : []),
   };
   if (inpaint) {
     let imageIndex = 3 + (inpaint.images?.length ?? 0);
@@ -393,6 +396,7 @@ async function startGeneration() {
   }
   const input = generationInput.value;
   if (!generationPrompt.value) throw new Error("请输入生成提示词");
+  if (unresolvedReferences.value.length) throw new Error("提示词中的角色库素材尚未加载或已被删除，请稍后重试或重新选择素材");
   const references = refList.value.filter(item => !data.value.inpaint || item.dataType !== "IMAGE" || item.value?.url !== data.value.inpaint.source);
   if (references.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
   if (!input) throw new Error("请先选择图片模型");

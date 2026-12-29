@@ -189,6 +189,7 @@ import { useCanvasHistory } from "./useCanvasHistory";
 import { useCanvasCollab } from "./useCanvasCollab";
 import { canConnectNode, copyNodeData, isNodeReady, mountRemoteNode, useDeferredNodes } from "./useDeferredNodes";
 import { useMediaToolResults } from "./useMediaToolResults";
+import { characterMentions, loadCharacters } from "@/lib/characters";
 import { copyNodeToClipboard, copyNodesToClipboard, nodeClipboardCommand, readClipboardNodes } from "./nodeClipboard";
 import { remapNodeReferences } from "./canvasFiles";
 import { clipboardFilesSupported, readClipboardFiles, readClipboardText, writeClipboardFiles, writeClipboardImage, writeClipboardText } from "@/lib/clipboard";
@@ -398,6 +399,7 @@ provide("retainNodeFiles", true);
 provide("selectionConnection", shallowRef<NodeConnectionFeedback>());
 const selectionLinkVisible = shallowRef(false);
 provide("selectionLinkVisible", selectionLinkVisible);
+provide("externalNodeMentions", computed(() => publicWeb.value ? [] : characterMentions.value));
 // 素材菜单的「插入到画布」：代替触屏上不可用的原生拖放，放到当前视口中心。
 provide("insertCanvasAsset", async (path: string) => {
   const directory = project.value?.directory;
@@ -1779,6 +1781,7 @@ onMounted(() => {
   document.addEventListener("copy", copyNode);
   document.addEventListener("beforecopy", beforeClipboard);
   document.addEventListener("beforepaste", beforeClipboard);
+  if (!publicWeb.value) void loadCharacters().catch(error => console.warn("角色库读取失败", error));
   void loadRemoteNodes();
 });
 onBeforeUnmount(() => {

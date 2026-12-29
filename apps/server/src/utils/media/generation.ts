@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { aspectRatioPattern, getQuoteTotal, type Provider, type ProviderTaskData } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import conf from "@/utils/conf";
+import { readAssetFile } from "@/utils/assets";
 import { compareModelIndex, getAccountProvider, isProviderDisabled, withOfficialBalanceHint } from "@/utils/ai/provider";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
 import { createOpenAiMediaProvider, getOpenAiMediaProvider, listOpenAiMediaProviders } from "@/utils/media/openAiCompatible";
@@ -103,14 +104,21 @@ export async function listMediaModels(onEmpty?: EmptyModelReporter): Promise<Med
 
 export async function readReference(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal): Promise<Extract<MediaInput, { type: "base64" }>> {
   signal?.throwIfAborted();
-  const { path } = await resolveWorkspacePath(cwd, reference.path);
-  const info = await stat(path);
-  if (!info.isFile() || info.size > maxMediaSize) invalid("参考媒体须为不超过 100 MB 的文件");
-  const bytes = await readFile(path, { signal });
-  if (!bytes.length || bytes.length > maxMediaSize) invalid("参考媒体为空或超过 100 MB");
+  let bytes: Uint8Array;
+  if (reference.assetPath) {
+    if (isEnabled()) invalid("当前模式不支持引用全局素材");
+    bytes = (await readAssetFile(reference.assetPath, signal)).content;
+    if (!bytes.byteLength || bytes.byteLength > maxMediaSize) invalid("参考媒体为空或超过 100 MB");
+  } else {
+    const { path } = await resolveWorkspacePath(cwd, reference.path);
+    const info = await stat(path);
+    if (!info.isFile() || info.size > maxMediaSize) invalid("参考媒体须为不超过 100 MB 的文件");
+    bytes = await readFile(path, { signal });
+    if (!bytes.length || bytes.byteLength > maxMediaSize) invalid("参考媒体为空或超过 100 MB");
+  }
   const mimeType = detectMimeType(bytes, reference.mimeType);
   if (!mimeType.startsWith(`${mediaType}/`)) invalid(t`参考媒体类型须为 ${mediaType}`);
-  return { type: "base64", data: bytes.toString("base64"), mimeType, name: reference.path };
+  return { type: "base64", data: Buffer.from(bytes).toString("base64"), mimeType, name: reference.path };
 }
 
 async function downloadAsset(url: string, signal?: AbortSignal) {

@@ -104,6 +104,8 @@ export interface MediaModel {
 export interface MediaReference {
   path: string;
   mimeType: string;
+  /** 单机角色库等全局素材的素材库路径；设置后由服务端从全局素材库读取，忽略 path。 */
+  assetPath?: string;
 }
 
 /** referenceOrder[0] 对应 {{ref 1}}；媒体 index 为分类数组的零基下标。 */
