@@ -53,7 +53,7 @@ bun run --cwd apps/mobile build
 
 输出：`build/mobile/toonflowMobile.apk`。包名为 `com.toonflow.mobile`，最低 Android 8 / API 26，目标 API 34。本地和 CI 共用仓库内公开的默认签名 `native/defaultSigning.keystore`，别名为 `androiddebugkey`，密码均为 `android`。沿用此前本地默认签名，不再每次生成密钥，后续版本可直接覆盖安装并保留应用数据。
 
-版本默认沿用 `electrobun.config.ts` 的 `app.version`，可通过 `appVersion` 指定 `X.Y.Z`。Android `versionCode` 按 `X × 1000000 + Y × 1000 + Z` 生成，Y、Z 不超过 999，结果须在 1–2100000000 内；更新时使用更高版本号。
+版本默认取根目录 `appVersion.ts` 中的版本，可通过环境变量 `appVersion` 指定 `X.Y.Z` 或 `X.Y.Z.N`；只写 `X.Y.Z` 时按 `.000` 处理。`gxyg` 二开分布使用第 4 段作为构建序号：官方版本号不变时每次发布递增，如 `2.1.1.000` → `2.1.1.001`；官方更新后前三位跟随新的官方版本号，第 4 段重新从 `000` 开始。Android `versionName` 始终补足三位小数为 `X.Y.Z.NNN`，`versionCode` 按 `(X × 1000000 + Y × 1000 + Z) × 1000 + N` 生成，Y、Z、N 均不超过 999，结果须在 1–2100000000 内；序号每次加 1，`versionCode` 也加 1，保证可以直接覆盖安装。
 
 ## GitHub Actions
 

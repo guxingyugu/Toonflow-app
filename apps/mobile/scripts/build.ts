@@ -9,15 +9,20 @@ const staging = join(buildRoot, "staging");
 const sdkRoot = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 const javaRoot = process.env.JAVA_HOME;
 const abis = ["arm64-v8a"];
-const version = appVersion;
+const requestedVersion = appVersion;
 const release = process.env.androidRelease === "1";
 
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Android 版本号必须为 X.Y.Z。");
-const [major, minor, patch] = version.split(".").map(Number);
-const versionCode = major * 1000000 + minor * 1000 + patch;
-if (![major, minor, patch].every(Number.isSafeInteger) || minor > 999 || patch > 999 || versionCode <= 0 || versionCode > 2100000000) {
-  throw new Error("Android 版本号的 minor、patch 必须在 0–999 内，生成的 versionCode 必须在 1–2100000000 内。");
+const match = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/.exec(requestedVersion);
+if (!match) throw new Error("Android 版本号必须为 X.Y.Z 或 X.Y.Z.N。");
+const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+const buildNumber = match[4] === undefined ? 0 : Number(match[4]);
+const baseCode = major * 1000000 + minor * 1000 + patch;
+const versionCode = baseCode * 1000 + buildNumber;
+if (![major, minor, patch, buildNumber].every(Number.isSafeInteger) || minor > 999 || patch > 999 || buildNumber > 999 || versionCode <= 0 || versionCode > 2100000000) {
+  throw new Error("Android 版本号的 minor、patch、扩展序号必须在 0–999 内，生成的 versionCode 必须在 1–2100000000 内。");
 }
+const version = `${major}.${minor}.${patch}.${String(buildNumber).padStart(3, "0")}`;
+process.env.appVersion = version;
 
 if (process.platform !== "win32") throw new Error("当前 Android 验证构建使用 Windows SDK，请在 Windows 上执行。");
 if (!sdkRoot) throw new Error("请设置 ANDROID_HOME 为 Android SDK 目录。");
